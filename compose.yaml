@@ -1,0 +1,29 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: doska
+      POSTGRES_USER: doska
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-doska-local}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U doska -d doska"]
+      interval: 2s
+      retries: 15
+  api:
+    build: ./server
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: doska
+      POSTGRES_USER: doska
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-doska-local}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+volumes:
+  postgres_data:

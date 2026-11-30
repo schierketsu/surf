@@ -1,0 +1,6 @@
+app/node_modules/
+app/dist/
+**/__pycache__/
+*.pyc
+.env
+.venv/

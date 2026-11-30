@@ -18,9 +18,11 @@ import DrawingToolbar from './components/DrawingToolbar/DrawingToolbar'
 import BoardImage, { type BoardImageItem, type PdfFramePage } from './components/BoardImage/BoardImage'
 import type { DocumentImportMode } from './documentImport'
 import type { LayerAction } from './components/LayerMenuItems'
-import { loadBoard, saveBoard, type SavedBoard } from './boardStorage'
+import { applyBoardPatch, boardSocket, diffBoard, loadBoard, sendBoardPatch,
+  type BoardPatch, type Participant, type SavedBoard } from './boardStorage'
 import { renderBoardPreview } from './boardPreview'
 import { boardObjectIds, normalizeLayerOrder } from './boardLayers'
+import { AUTH_CHANGED_EVENT, profileName } from './demoProfile'
 
 type View = { scale: number; x: number; y: number }
 type SelectionRect = { left: number; top: number; width: number; height: number }
@@ -46,6 +48,17 @@ const FRAME_PAGE_CLIPBOARD_PREFIX = 'DOSKA_FRAME_PAGE_V1:'
 type ObjectClipboard = { version: 1; texts: TextItem[]; stickers: StickerItem[]; tables: TableItem[]; arrows: Arrow[]; drawings: DrawingItem[]; images: BoardImageItem[] }
 type FramePageClipboard = { version: 1; frameId: string; pages: PdfFramePage[] }
 type FramePageSelection = { frameId: string; pageIds: string[]; anchorId: string }
+type ObjectLock = { objectId: string; participantId: string; color: string }
+function participantTextColor(color: string) {
+  if (color.toUpperCase() === '#00C853') return '#fff'
+  const channels = [1, 3, 5].map((index) => parseInt(color.slice(index, index + 2), 16) / 255)
+    .map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+  const luminance = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722
+  return luminance > 0.179 ? '#272727' : '#fff'
+}
+function participantInitial(name: string) {
+  return Array.from(name.trim())[0]?.toLocaleUpperCase('ru-RU') ?? 'А'
+}
 function occupiedConnectorKeys(items: Arrow[], exceptArrowId?: string) {
   const occupied = new Set<string>()
   for (const arrow of items) {
@@ -456,7 +469,106 @@ export default function BoardCanvas({ boardId, saveRef }: {
   const [arrowPointer, setArrowPointer] = useState<Point | null>(null)
   const [snapAnchor, setSnapAnchor] = useState<Anchor | null>(null)
   const [loaded, setLoaded] = useState(false)
-  const persistenceReadyRef = useRef(false)
+  const [participants, setParticipants] = useState<Participant[]>([])
+  const [remoteCursors, setRemoteCursors] = useState<Record<string, Point>>({})
+  const [syncError, setSyncError] = useState('')
+  const [connected, setConnected] = useState(false)
+  const [objectLocks, setObjectLocks] = useState<Record<string, ObjectLock>>({})
+  const [grantedSelectionIds, setGrantedSelectionIds] = useState<string[]>([])
+  const serverBoardRef = useRef<SavedBoard | null>(null)
+  const currentBoardRef = useRef<SavedBoard | null>(null)
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const revisionRef = useRef(-1)
+  const socketRef = useRef<WebSocket | null>(null)
+  const selfIdRef = useRef('')
+  const sessionTokenRef = useRef('')
+  const desiredSelectionRef = useRef<string[]>([])
+  const grantedSelectionRef = useRef(new Set<string>())
+  const serverGrantedSelectionRef = useRef(new Set<string>())
+  const selectionRequestRef = useRef(0)
+  const lastCursorAtRef = useRef(0)
+
+  useEffect(() => {
+    if (!syncError || !(syncError.includes('Объект') || syncError.includes('объект'))) return
+    const timer = window.setTimeout(() => setSyncError((current) => current === syncError ? '' : current), 5000)
+    return () => window.clearTimeout(timer)
+  }, [syncError])
+
+  const requestSelection = (ids: string[]) => {
+    const socket = socketRef.current
+    if (!sessionTokenRef.current || socket?.readyState !== WebSocket.OPEN) return
+    const requestId = ++selectionRequestRef.current
+    socket.send(JSON.stringify({ type: 'selection', ids, requestId }))
+  }
+
+  const currentBoard: SavedBoard = { id: boardId, version: 1, texts, stickers, tables, drawings,
+    images, arrows, layerOrder, preview: serverBoardRef.current?.preview ?? '' }
+  currentBoardRef.current = currentBoard
+
+  const displayBoard = (board: SavedBoard) => {
+    currentBoardRef.current = board
+    setTexts(board.texts)
+    setStickers(board.stickers)
+    setTables(board.tables)
+    setDrawings(board.drawings)
+    setImages(board.images ?? [])
+    setArrows(board.arrows)
+    setLayerOrder(board.layerOrder)
+  }
+
+  const acceptServerBoard = (next: SavedBoard, revision: number) => {
+    if (revision < revisionRef.current) return
+    const previous = serverBoardRef.current
+    const local = currentBoardRef.current
+    const pending = previous && local ? diffBoard(previous, local) : null
+    serverBoardRef.current = next
+    revisionRef.current = revision
+    displayBoard(pending ? applyBoardPatch(next, pending) : next)
+  }
+
+  const flushChanges = (preview?: string) => {
+    const previous = serverBoardRef.current
+    const local = currentBoardRef.current
+    if (!previous || !local) return writeQueueRef.current
+    const next = preview === undefined ? local : { ...local, preview }
+    const patch = diffBoard(previous, next)
+    if (!patch) return writeQueueRef.current
+    serverBoardRef.current = applyBoardPatch(previous, patch)
+    writeQueueRef.current = writeQueueRef.current.then(async () => {
+      let delay = 1000
+      for (;;) {
+        try {
+          if (!sessionTokenRef.current) {
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 150))
+            continue
+          }
+          await sendBoardPatch(boardId, patch, sessionTokenRef.current)
+          setSyncError('')
+          return
+        } catch (error) {
+          if (String(error).includes('404')) {
+            setSyncError('Доска удалена. Изменения не могут быть сохранены.')
+            throw error
+          }
+          if (String(error).includes('423') || String(error).includes('409')) {
+            setSyncError(String(error).includes('423')
+              ? 'Объект занят другим участником. Изменение отменено.'
+              : 'Изменение отменено: объект уже не был выделен.')
+            const { content, revision } = await loadBoard(boardId)
+            const board = { ...content, id: boardId }
+            serverBoardRef.current = board
+            revisionRef.current = revision
+            displayBoard(board)
+            return
+          }
+          setSyncError('Нет связи с сервером. Сохранение повторится автоматически.')
+          await new Promise<void>((resolve) => window.setTimeout(resolve, delay))
+          delay = Math.min(delay * 2, 10000)
+        }
+      }
+    })
+    return writeQueueRef.current
+  }
 
   useEffect(() => {
     if (selectedFramePage && selectedImageId !== selectedFramePage.frameId) setSelectedFramePage(null)
@@ -464,35 +576,112 @@ export default function BoardCanvas({ boardId, saveRef }: {
 
   useEffect(() => {
     let cancelled = false
-    loadBoard(boardId).then((saved) => {
-      if (cancelled || !saved) return
-      setTexts(saved.texts)
-      setStickers(saved.stickers)
-      setTables(saved.tables)
-      setDrawings(saved.drawings)
-      setImages(saved.images ?? [])
-      setArrows(saved.arrows)
-      setLayerOrder(saved.layerOrder)
-    }).catch((error) => console.error('Не удалось загрузить доску', error))
-      .finally(() => { if (!cancelled) setLoaded(true) })
+    loadBoard(boardId).then(({ content, revision }) => {
+      if (cancelled) return
+      const board = { ...content, id: boardId, images: content.images ?? [] }
+      serverBoardRef.current = board
+      revisionRef.current = revision
+      displayBoard(board)
+      setLoaded(true)
+    }).catch((error) => { console.error('Не удалось загрузить доску', error)
+      if (!cancelled) setSyncError('Не удалось загрузить доску. Проверьте соединение с сервером.') })
     return () => { cancelled = true }
   }, [boardId])
 
+  useEffect(() => {
+    if (!loaded) return
+    let disposed = false
+    let socket: WebSocket | null = null
+    let timer: number | null = null
+    const connect = () => {
+      socket = boardSocket(boardId)
+      socketRef.current = socket
+      socket.onopen = () => { if (!disposed) setConnected(true) }
+      socket.onmessage = (event) => {
+        if (disposed) return
+        const message = JSON.parse(event.data) as { type: string; revision?: number; content?: SavedBoard;
+          patch?: BoardPatch; participants?: Participant[]; participantId?: string; x?: number | null; y?: number | null;
+          sessionToken?: string; locks?: ObjectLock[]; requestId?: number; ids?: string[]; granted?: boolean }
+        if (message.type === 'snapshot' && message.content && message.revision !== undefined) {
+          if (message.participantId) selfIdRef.current = message.participantId
+          if (message.sessionToken) {
+            sessionTokenRef.current = message.sessionToken
+            requestSelection(desiredSelectionRef.current)
+            socket?.send(JSON.stringify({ type: 'profile', name: profileName() }))
+          }
+          acceptServerBoard({ ...message.content, id: boardId }, message.revision)
+        } else if (message.type === 'patch' && message.patch && message.revision !== undefined) {
+          if (message.revision <= revisionRef.current) return
+          if (message.revision > revisionRef.current + 1) {
+            void loadBoard(boardId).then(({ content, revision }) => acceptServerBoard({ ...content, id: boardId }, revision))
+            return
+          }
+          const previous = serverBoardRef.current
+          if (previous) acceptServerBoard(applyBoardPatch(previous, message.patch), message.revision)
+        } else if (message.type === 'presence') {
+          setParticipants(message.participants ?? [])
+          const ids = new Set((message.participants ?? []).map((item) => item.id))
+          setRemoteCursors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => ids.has(id))))
+        } else if (message.type === 'locks') {
+          setObjectLocks(Object.fromEntries((message.locks ?? []).map((lock) => [lock.objectId, lock])))
+        } else if (message.type === 'selection-result' && message.requestId === selectionRequestRef.current) {
+          const granted = message.granted ? message.ids ?? [] : []
+          serverGrantedSelectionRef.current = new Set(granted)
+          grantedSelectionRef.current = new Set(granted)
+          setGrantedSelectionIds(granted)
+          if (!message.granted) {
+            setSyncError('Этот объект уже выбран другим участником.')
+            setSelectedId(null); setSelectedStickerId(null); setSelectedTableId(null)
+            setSelectedDrawingId(null); setSelectedImageId(null); setSelectedArrowId(null)
+            setMultiSelectedIds([]); setEditingId(null); setEditingStickerId(null)
+          }
+        } else if (message.type === 'cursor' && message.participantId) {
+          setRemoteCursors((current) => {
+            if (message.x == null || message.y == null) {
+              const next = { ...current }; delete next[message.participantId!]; return next
+            }
+            return { ...current, [message.participantId!]: { x: message.x, y: message.y } as Point }
+          })
+        }
+        else if (message.type === 'deleted') { window.location.assign('/') }
+      }
+      socket.onclose = () => {
+        if (disposed) return
+        setConnected(false)
+        sessionTokenRef.current = ''
+        serverGrantedSelectionRef.current.clear()
+        grantedSelectionRef.current.clear()
+        setGrantedSelectionIds([])
+        setObjectLocks({})
+        setParticipants([])
+        setRemoteCursors({})
+        timer = window.setTimeout(connect, 2000)
+      }
+    }
+    connect()
+    return () => { disposed = true; if (timer) window.clearTimeout(timer); socket?.close(); socketRef.current = null }
+  }, [boardId, loaded])
+
+  useEffect(() => {
+    const onProfileChange = () => {
+      if (socketRef.current?.readyState !== WebSocket.OPEN) return
+      socketRef.current.send(JSON.stringify({ type: 'profile', name: profileName() }))
+    }
+    window.addEventListener(AUTH_CHANGED_EVENT, onProfileChange)
+    return () => window.removeEventListener(AUTH_CHANGED_EVENT, onProfileChange)
+  }, [])
+
   const saveNow = async () => {
     if (!loaded) return ''
-    const content: Omit<SavedBoard, 'preview'> = {
-      id: boardId, version: 1, texts, stickers, tables, drawings, images, arrows, layerOrder,
-    }
-    const preview = await renderBoardPreview(content)
-    await saveBoard({ ...content, preview })
+    const preview = await renderBoardPreview(currentBoard)
+    await flushChanges(preview)
     return preview
   }
   saveRef.current = saveNow
 
   useEffect(() => {
     if (!loaded) return
-    if (!persistenceReadyRef.current) { persistenceReadyRef.current = true; return }
-    const timer = window.setTimeout(() => { void saveNow().catch((error) =>
+    const timer = window.setTimeout(() => { void flushChanges().catch((error) =>
       console.error('Не удалось сохранить доску', error)) }, 700)
     return () => window.clearTimeout(timer)
   }, [loaded, texts, stickers, tables, drawings, images, arrows, layerOrder])
@@ -518,7 +707,35 @@ export default function BoardCanvas({ boardId, saveRef }: {
         : multiSelectedIds.length ? multiSelectedIds
           : selectedId ? [selectedId] : [],
   [selectedImageId, selectedTableId, selectedArrowId, selectedDrawingId, selectedStickerId, multiSelectedIds, selectedId])
+  const selectedLockIds = selectedLayerIds.filter((id) => allObjectIds.includes(id))
+  const selectionKey = [...selectedLockIds, ...arrows.filter((arrow) => selectedLockIds.includes(arrow.tail.textId ?? '')
+    || selectedLockIds.includes(arrow.head.textId ?? '')).map((arrow) => arrow.id)].join('\u001f')
+  useEffect(() => {
+    const ids = selectionKey ? selectionKey.split('\u001f') : []
+    const releasesObject = [...serverGrantedSelectionRef.current].some((id) => !ids.includes(id))
+    desiredSelectionRef.current = ids
+    grantedSelectionRef.current = new Set(ids.filter((id) => grantedSelectionRef.current.has(id)))
+    setGrantedSelectionIds([...grantedSelectionRef.current])
+    if (!releasesObject) { requestSelection(ids); return }
+    let cancelled = false
+    void flushChanges().then(() => {
+      if (!cancelled) requestSelection(desiredSelectionRef.current)
+    }).catch((error) => console.error('Не удалось сохранить объект перед снятием выделения', error))
+    return () => { cancelled = true }
+  }, [selectionKey])
+  const lockedByOther = (id: string) => Boolean(objectLocks[id] && objectLocks[id].participantId !== selfIdRef.current)
+  const canEditSelected = selectedLayerIds.length > 0 && selectedLayerIds.every((id) => grantedSelectionIds.includes(id))
+  const canChangeObject = (id: string) => grantedSelectionRef.current.has(id)
+    || !serverBoardRef.current || !boardObjectIds(serverBoardRef.current).includes(id)
+  const lockedBoxes = Object.values(objectLocks).flatMap((lock) => {
+    if (lock.participantId === selfIdRef.current) return []
+    const item = [...texts, ...stickers, ...drawings, ...images].find((candidate) => candidate.id === lock.objectId)
+    if (item) return [{ ...lock, x: item.x, y: item.y, width: item.width, height: item.height }]
+    const table = tables.find((candidate) => candidate.id === lock.objectId)
+    return table ? [{ ...lock, x: table.x, y: table.y, width: tableWidth(table), height: tableHeight(table) }] : []
+  })
   const changeObjectLayer = (ids: string[], action: LayerAction) => {
+    if (ids.some((id) => !canChangeObject(id))) return
     setLayerOrder((current) => reorderLayers(normalizeLayerOrder(current, allObjectIds), ids, action))
   }
 
@@ -800,12 +1017,14 @@ export default function BoardCanvas({ boardId, saveRef }: {
   const viewportHeight = () => boardRef.current?.clientHeight ?? 0
 
   const changeText = (id: string, changes: Partial<TextItem>) => {
+    if (!canChangeObject(id)) return
     ensureTextVisibleIdsRef.current.add(id)
     pendingTextChangeBaseRef.current = textsRef.current
     setTexts((current) => current.map((item) => item.id === id ? applyTextChanges(item, changes, viewRef.current, viewportHeight()) : item))
   }
 
   const changeSelectedTexts = (changes: Partial<TextItem>) => {
+    if (multiSelectedIds.some((id) => !canChangeObject(id))) return
     multiSelectedIds.forEach((id) => ensureTextVisibleIdsRef.current.add(id))
     pendingTextChangeBaseRef.current = textsRef.current
     const ids = new Set(multiSelectedIds)
@@ -964,7 +1183,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   const applyObjectSelection = (ids: string[]) => {
     setSelectedTableCells([])
     const existing = new Set(allObjectIds)
-    const unique = [...new Set(ids)].filter((id) => existing.has(id))
+    const unique = [...new Set(ids)].filter((id) => existing.has(id) && !lockedByOther(id))
     const single = unique.length === 1 ? unique[0] : null
     setMultiSelectedIds(unique.length > 1 ? unique : [])
     setSelectedId(single && texts.some((item) => item.id === single) ? single : null)
@@ -980,6 +1199,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const toggleObjectSelection = (id: string) => {
+    if (lockedByOther(id)) return
     clearTextSelection()
     const current = multiSelectedIds.length ? multiSelectedIds
       : selectedId ? [selectedId]
@@ -992,6 +1212,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const selectText = (id: string, additive = false) => {
+    if (lockedByOther(id)) return
     if (additive) { toggleObjectSelection(id); return }
     setSelectedImageId(null)
     setSelectedTableId(null)
@@ -1015,6 +1236,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const selectSticker = (id: string, additive = false) => {
+    if (lockedByOther(id)) return
     if (additive) { toggleObjectSelection(id); return }
     setSelectedImageId(null)
     setSelectedTableId(null)
@@ -1032,6 +1254,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const selectDrawing = (id: string, additive = false) => {
+    if (lockedByOther(id)) return
     if (additive) { toggleObjectSelection(id); return }
     setSelectedImageId(null)
     setSelectedTableId(null)
@@ -1047,6 +1270,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const selectArrow = (id: string, additive = false) => {
+    if (lockedByOther(id)) return
     if (additive) { toggleObjectSelection(id); return }
     setSelectedImageId(null)
     setSelectedTableId(null)
@@ -1062,10 +1286,12 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const changeDrawing = (id: string, changes: Partial<DrawingItem>) => {
+    if (!canChangeObject(id)) return
     setDrawings((current) => current.map((drawing) => drawing.id === id ? { ...drawing, ...changes } : drawing))
   }
 
   const selectImage = (id: string, additive = false) => {
+    if (lockedByOther(id)) return
     if (additive) { toggleObjectSelection(id); return }
     setSelectedFramePage(null)
     clearTextSelection()
@@ -1082,10 +1308,12 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const changeImage = (id: string, changes: Partial<BoardImageItem>) => {
+    if (!canChangeObject(id)) return
     setImages((current) => current.map((image) => image.id === id ? { ...image, ...changes } : image))
   }
 
   const selectFramePage = (frameId: string, pageId: string, additive = false, range = false) => {
+    if (lockedByOther(frameId)) return
     const frame = images.find((image) => image.id === frameId)
     const pages = frame?.framePages ?? []
     if (!pages.some((page) => page.id === pageId)) return
@@ -1111,6 +1339,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const deleteFramePages = (frameId: string, pageIds: string[]) => {
+    if (!canChangeObject(frameId)) return
     const ids = new Set(pageIds)
     setImages((current) => current.map((image) => image.id === frameId
       ? { ...image, framePages: image.framePages?.filter((page) => !ids.has(page.id)) } : image))
@@ -1118,6 +1347,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const changeDrawingStrokeWidth = (id: string, width: number) => {
+    if (!canChangeObject(id)) return
     setDrawings((current) => current.map((drawing) => {
       if (drawing.id !== id || drawing.strokeWidth === width) return drawing
       const resized = drawingFromDraft({ color: drawing.color, width, preset: 0,
@@ -1127,16 +1357,19 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const editSticker = (id: string) => {
+    if (lockedByOther(id)) return
     selectSticker(id)
     setEditingStickerId(id)
     setFocusStickerId(id)
   }
 
   const changeSticker = (id: string, changes: Partial<StickerItem>) => {
+    if (!canChangeObject(id)) return
     setStickers((current) => current.map((sticker) => sticker.id === id ? { ...sticker, ...changes } : sticker))
   }
 
   const selectTable = (id: string, clearCells = true) => {
+    if (lockedByOther(id)) return
     setSelectedImageId(null)
     if (clearCells && document.activeElement instanceof HTMLTextAreaElement
       && document.activeElement.classList.contains('board-table__cell')) document.activeElement.blur()
@@ -1198,10 +1431,12 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const changeTable = (id: string, changes: Partial<TableItem>) => {
+    if (!canChangeObject(id)) return
     setTables((current) => current.map((table) => table.id === id ? { ...table, ...changes } : table))
   }
 
   const changeTableRowHeight = (id: string, row: number, height: number) => {
+    if (!canChangeObject(id)) return
     setTables((current) => current.map((table) => {
       if (table.id !== id || Math.abs(table.rowHeights[row] - height) < 1) return table
       const rowHeights = [...table.rowHeights]
@@ -1212,6 +1447,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const changeTableFontSize = (id: string, fontSize: number) => {
+    if (!canChangeObject(id)) return
     setTables((current) => current.map((table) => table.id === id
       ? { ...table, fontSize: Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, fontSize)) } : table))
   }
@@ -1307,6 +1543,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const editText = (id: string) => {
+    if (lockedByOther(id)) return
     selectText(id)
     setEditingId(id)
     setFocusId(id)
@@ -2344,7 +2581,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
       drawingCapture.removeEventListener('pointerup', onPointerUp)
       drawingCapture.removeEventListener('pointercancel', onPointerUp)
     }
-  }, [])
+  }, [loaded])
 
   const multiSelectedTexts = texts.filter((item) => multiSelectedIds.includes(item.id))
   const textOnlyMultiSelection = multiSelectedIds.length > 1 && multiSelectedTexts.length === multiSelectedIds.length
@@ -2440,8 +2677,36 @@ export default function BoardCanvas({ boardId, saveRef }: {
   } : undefined
   const visible = visibleVerticalBounds(viewState, boardRef.current?.clientHeight ?? 0)
 
+  if (!loaded) return <main className="board board--loading" role="status">
+    {syncError
+      ? <div className="board-sync-error board-sync-error--loading" role="alert">
+          {syncError}
+          <button type="button" onClick={() => window.location.reload()}>Повторить</button>
+        </div>
+      : <p>Загрузка доски…</p>}
+  </main>
+
   return (
     <main ref={boardRef} className={`board${navigationMode === 'hand' ? ' board--hand' : ' board--cursor'}${drawingStyle ? ' board--drawing' : ''}`} aria-label="Поле доски 3840 на 2160 пикселей"
+      onPointerDownCapture={(event) => {
+        const objectId = (event.target as Element).closest?.('[data-board-object-id]')?.getAttribute('data-board-object-id')
+        if (objectId && lockedByOther(objectId)) { event.preventDefault(); event.stopPropagation() }
+      }}
+      onPointerMove={(event) => {
+        const socket = socketRef.current
+        const view = viewRef.current
+        const board = boardRef.current
+        if (!socket || socket.readyState !== WebSocket.OPEN || !view || !board) return
+        if (performance.now() - lastCursorAtRef.current < 50) return
+        lastCursorAtRef.current = performance.now()
+        const bounds = board.getBoundingClientRect()
+        const x = (event.clientX - bounds.left - view.x) / view.scale
+        const y = (event.clientY - bounds.top - view.y) / view.scale
+        if (x >= 0 && x <= BOARD_WIDTH && y >= 0 && y <= BOARD_HEIGHT)
+          socket.send(JSON.stringify({ type: 'cursor', x, y }))
+      }}
+      onPointerLeave={() => { if (socketRef.current?.readyState === WebSocket.OPEN)
+        socketRef.current.send(JSON.stringify({ type: 'cursor', x: null, y: null })) }}
       onContextMenu={(event) => {
         const target = event.target
         if (!(target instanceof Element)) return
@@ -2456,6 +2721,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
           const objectId = object.dataset.boardObjectId
           if (!objectId) return
           event.preventDefault()
+          if (lockedByOther(objectId)) return
           const pageId = target.closest<HTMLElement>('[data-board-page-id]')?.dataset.boardPageId
             ?? (selectedFramePage?.frameId === objectId
               && target.closest('.board-image__page-group, .board-image__page-group-move')
@@ -2502,25 +2768,25 @@ export default function BoardCanvas({ boardId, saveRef }: {
         aria-hidden="true" />
       {viewState && <div className="board-objects" style={{ width: BOARD_WIDTH, height: BOARD_HEIGHT, transform: `translate(${viewState.x}px, ${viewState.y}px) scale(${viewState.scale})` }}>
         {tables.map((table) => <BoardTable key={table.id} item={table}
-          selected={selectedTableId === table.id || multiSelectedIds.includes(table.id)}
-          groupSelected={multiSelectedIds.includes(table.id)}
+          selected={canEditSelected && (selectedTableId === table.id || multiSelectedIds.includes(table.id))}
+          groupSelected={canEditSelected && multiSelectedIds.includes(table.id)}
           selectedCells={selectedTableId === table.id ? selectedTableCells : []}
-          interactive={navigationMode === 'cursor' && !multiSelectedIds.includes(table.id)}
+          interactive={navigationMode === 'cursor' && !multiSelectedIds.includes(table.id) && !lockedByOther(table.id)}
           scale={viewState.scale} layer={objectLayers.get(table.id) ?? 1}
           onSelect={selectTable} onCellSelect={selectTableCell}
           onRowSelect={(id, row) => selectTableLine(id, 'row', row)}
           onColumnSelect={(id, column) => selectTableLine(id, 'column', column)} onChange={changeTable}
           onRowHeight={changeTableRowHeight} />)}
         {drawings.map((drawing) => <Drawing key={drawing.id} item={drawing}
-          selected={!drawingStyle && (selectedDrawingId === drawing.id || multiSelectedIds.includes(drawing.id))}
-          groupSelected={multiSelectedIds.includes(drawing.id)}
-          interactive={navigationMode === 'cursor' && !drawingStyle} scale={viewState.scale} layer={objectLayers.get(drawing.id) ?? 1}
+          selected={canEditSelected && !drawingStyle && (selectedDrawingId === drawing.id || multiSelectedIds.includes(drawing.id))}
+          groupSelected={canEditSelected && multiSelectedIds.includes(drawing.id)}
+          interactive={navigationMode === 'cursor' && !drawingStyle && !lockedByOther(drawing.id)} scale={viewState.scale} layer={objectLayers.get(drawing.id) ?? 1}
           onSelect={selectDrawing} onChange={changeDrawing} />)}
         {images.map((image) => <BoardImage key={image.id} item={image}
-          selected={selectedImageId === image.id || multiSelectedIds.includes(image.id)}
+          selected={canEditSelected && (selectedImageId === image.id || multiSelectedIds.includes(image.id))}
           selectedPageIds={selectedFramePage?.frameId === image.id ? selectedFramePage.pageIds : []}
-          groupSelected={multiSelectedIds.includes(image.id)}
-          interactive={navigationMode === 'cursor' && !drawingStyle}
+          groupSelected={canEditSelected && multiSelectedIds.includes(image.id)}
+          interactive={navigationMode === 'cursor' && !drawingStyle && !lockedByOther(image.id)}
           scale={viewState.scale} layer={objectLayers.get(image.id) ?? 1}
           onSelect={selectImage} onPageSelect={selectFramePage} onChange={changeImage} />)}
         {drawingDraft && <svg className="board-drawing-preview" style={{ zIndex: orderedObjectIds.length + 2 }} width={BOARD_WIDTH} height={BOARD_HEIGHT}
@@ -2529,9 +2795,9 @@ export default function BoardCanvas({ boardId, saveRef }: {
             strokeWidth={drawingDraft.width} strokeLinecap="round" strokeLinejoin="round" />
         </svg>}
         {stickers.map((sticker) => <Sticker key={sticker.id} item={sticker}
-          selected={selectedStickerId === sticker.id || multiSelectedIds.includes(sticker.id)}
-          groupSelected={multiSelectedIds.includes(sticker.id)}
-          interactive={navigationMode === 'cursor'} editing={editingStickerId === sticker.id}
+          selected={canEditSelected && (selectedStickerId === sticker.id || multiSelectedIds.includes(sticker.id))}
+          groupSelected={canEditSelected && multiSelectedIds.includes(sticker.id)}
+          interactive={navigationMode === 'cursor' && !lockedByOther(sticker.id)} editing={canEditSelected && editingStickerId === sticker.id}
           focusOnMount={focusStickerId === sticker.id && editingStickerId === sticker.id}
           scale={viewState.scale} layer={objectLayers.get(sticker.id) ?? 1} onSelect={selectSticker} onEdit={editSticker} onChange={changeSticker}
           onEditorRef={(id, node) => { if (node) stickerEditorRefs.current.set(id, node); else stickerEditorRefs.current.delete(id) }}
@@ -2541,9 +2807,9 @@ export default function BoardCanvas({ boardId, saveRef }: {
             .filter((side) => occupiedConnectors.has(`${sticker.id}:${side}`))}
           snapSide={snapAnchor?.textId === sticker.id ? snapAnchor.side ?? null : null}
           onConnectorStart={startArrow} />)}
-        {texts.map((item) => <TextBox key={item.id} item={item} selected={selectedId === item.id || multiSelectedIds.includes(item.id)}
-          groupSelected={multiSelectedIds.includes(item.id)} interactive={navigationMode === 'cursor'}
-          editing={editingId === item.id} focusOnMount={focusId === item.id && editingId === item.id}
+        {texts.map((item) => <TextBox key={item.id} item={item} selected={canEditSelected && (selectedId === item.id || multiSelectedIds.includes(item.id))}
+          groupSelected={canEditSelected && multiSelectedIds.includes(item.id)} interactive={navigationMode === 'cursor' && !lockedByOther(item.id)}
+          editing={canEditSelected && editingId === item.id} focusOnMount={focusId === item.id && editingId === item.id}
           scale={viewState.scale} layer={objectLayers.get(item.id) ?? 1} minY={visible.top} maxY={visible.bottom}
           onSelect={selectText} onEdit={editText} onChange={changeTextFromBox} onCommit={commitText}
           onDismiss={() => { clearTextSelection(); setSelectedId(null); setMultiSelectedIds([]); setEditingId(null); setFocusId(null) }} onSaveSelection={saveSelection}
@@ -2553,14 +2819,20 @@ export default function BoardCanvas({ boardId, saveRef }: {
           snapSide={snapAnchor?.textId === item.id ? snapAnchor.side ?? null : null}
           onConnectorStart={startArrow}
           onEditorRef={(id, node) => { if (node) editorRefs.current.set(id, node); else editorRefs.current.delete(id) }} />)}
-        <ArrowLayer arrows={arrows} texts={connectableItems} geometries={arrowGeometries} view={viewState} selectedId={selectedArrowId}
-          multiSelectedIds={multiSelectedIds} layers={objectLayers}
+        <ArrowLayer arrows={arrows} texts={connectableItems} geometries={arrowGeometries} view={viewState} selectedId={canEditSelected ? selectedArrowId : null}
+          multiSelectedIds={canEditSelected ? multiSelectedIds : []} layers={objectLayers}
+          remoteLocks={Object.fromEntries(Object.values(objectLocks).filter((lock) => lock.participantId !== selfIdRef.current).map((lock) => [lock.objectId, lock.color]))}
           preview={arrowDrag?.kind === 'new' && arrowDrag.active && arrowDrag.tail && arrowPointer
             ? { tail: arrowDrag.tail, head: snapAnchor ?? arrowPointer } : null}
           onSelect={selectArrow}
           onDrag={setArrowDrag} />
+        {lockedBoxes.map((lock) => <div key={lock.objectId} className="board-object-lock-outline"
+          data-board-object-id={lock.objectId}
+          style={{ left: lock.x, top: lock.y, width: lock.width, height: lock.height,
+            borderColor: lock.color, borderWidth: 2 / viewState.scale, zIndex: orderedObjectIds.length + 5 }}
+          aria-hidden="true" />)}
       </div>}
-      {viewState && selectedArrow && navigationMode === 'cursor' && <ArrowToolbar color={selectedArrow.color}
+      {viewState && selectedArrow && canEditSelected && navigationMode === 'cursor' && <ArrowToolbar color={selectedArrow.color}
         shape={selectedArrow.shape ?? 'curved'} dash={selectedArrow.dash ?? 'solid'}
         tailEnd={selectedArrow.tailEnd ?? 'none'} headEnd={selectedArrow.headEnd ?? 'arrow'}
         left={viewState.x + (selectedArrowHandle?.x ?? selectedArrow.bend.x) * viewState.scale}
@@ -2583,12 +2855,12 @@ export default function BoardCanvas({ boardId, saveRef }: {
         onDash={(dash) => setArrows((current) => current.map((arrow) => arrow.id === selectedArrow.id ? { ...arrow, dash } : arrow))}
         onLayer={(action) => changeObjectLayer([selectedArrow.id], action)}
         onDelete={() => { setArrows((current) => current.filter((arrow) => arrow.id !== selectedArrow.id)); setSelectedArrowId(null) }} />}
-      {viewState && navigationMode === 'cursor' && selectedGroupItems.length > 1 && <GroupSelection items={selectedGroupItems} view={viewState}
+      {viewState && canEditSelected && navigationMode === 'cursor' && selectedGroupItems.length > 1 && <GroupSelection items={selectedGroupItems} view={viewState}
         minY={textOnlyMultiSelection ? visible.top : 0} maxY={textOnlyMultiSelection ? visible.bottom : BOARD_HEIGHT}
         onToggle={toggleObjectSelection} onTransformStart={captureGroupTransform}
         onMove={moveSelectedObjects} onScale={scaleSelectedObjects} />}
       {selectionRect && <div className="board-selection" style={selectionRect} aria-hidden="true" />}
-      {selectedTable && viewState && navigationMode === 'cursor' && <TableToolbar
+      {selectedTable && viewState && canEditSelected && navigationMode === 'cursor' && <TableToolbar
         key={`${selectedTable.id}:${activeTableCells.length ? 'cells' : 'table'}`}
         cells={activeTableCells} selectedLine={selectedTableLine} fontSize={selectedTable.fontSize}
         centerX={tableToolbarCenterX} top={tableToolbarTop}
@@ -2609,19 +2881,19 @@ export default function BoardCanvas({ boardId, saveRef }: {
         }}
         onLayer={(action) => changeObjectLayer([selectedTable.id], action)}
         onDelete={() => deleteTable(selectedTable.id)} />}
-      {selectedText && viewState && navigationMode === 'cursor' && <TextToolbar key={multiSelectedIds.length ? multiSelectedIds.join(':') : selectedText.id}
+      {selectedText && viewState && canEditSelected && navigationMode === 'cursor' && <TextToolbar key={multiSelectedIds.length ? multiSelectedIds.join(':') : selectedText.id}
         item={selectedText} items={selectedTexts} centerX={toolbarCenterX} top={toolbarTop} activeFormatsOverride={groupFormats}
         onChange={(changes) => multiSelectedIds.length ? changeSelectedTexts(changes) : changeText(selectedText.id, changes)}
         onFormat={formatText} onColor={setTextColor}
         onCopy={() => { const payload = selectedObjectClipboard(); if (payload) writeObjectClipboard(payload) }}
         onLayer={(action) => changeObjectLayer(selectedTexts.map((item) => item.id), action)}
         onDelete={deleteSelectedTexts} />}
-      {selectedSticker && viewState && navigationMode === 'cursor' && <StickerToolbar item={selectedSticker}
+      {selectedSticker && viewState && canEditSelected && navigationMode === 'cursor' && <StickerToolbar item={selectedSticker}
         centerX={stickerToolbarCenterX} top={stickerToolbarTop}
         onChange={(changes) => changeSticker(selectedSticker.id, changes)}
         onFormat={formatSticker} onCopy={() => { const payload = selectedObjectClipboard(); if (payload) writeObjectClipboard(payload) }}
         onLayer={(action) => changeObjectLayer([selectedSticker.id], action)} onDelete={() => deleteSticker(selectedSticker.id)} />}
-      {selectedDrawing && viewState && navigationMode === 'cursor' && !drawingStyle && <DrawingToolbar
+      {selectedDrawing && viewState && canEditSelected && navigationMode === 'cursor' && !drawingStyle && <DrawingToolbar
         color={selectedDrawing.color} width={selectedDrawing.strokeWidth}
         centerX={drawingToolbarCenterX} top={drawingToolbarTop}
         onColor={(color) => changeDrawing(selectedDrawing.id, { color })}
@@ -2786,6 +3058,23 @@ export default function BoardCanvas({ boardId, saveRef }: {
         atMinZoom={zoomLimits.atMin}
         atMaxZoom={zoomLimits.atMax}
       />
+      {viewState && participants.filter((participant) => participant.id !== selfIdRef.current).map((participant) => {
+        const point = remoteCursors[participant.id]
+        if (!point) return null
+        return <div key={participant.id} className="board-remote-cursor"
+          style={{ left: viewState.x + point.x * viewState.scale - 6, top: viewState.y + point.y * viewState.scale - 3 }}>
+          <span className="board-remote-cursor__pointer" style={{ backgroundColor: participant.color }} aria-hidden="true" />
+          <span title={participant.name} style={{ backgroundColor: participant.color,
+            color: participantTextColor(participant.color) }}>{participant.name}</span>
+        </div>
+      })}
+      <div className="board-presence" role="status" aria-live="polite"
+        aria-label={connected ? `Участников на доске: ${participants.length}` : 'Подключение к доске'}>
+        {participants.slice(0, 5).map((participant, index) => <span key={participant.id}
+          className="board-presence__avatar" style={{ backgroundColor: participant.color, color: participantTextColor(participant.color) }}
+          title={`${participant.name} ${index + 1}`}>{participantInitial(participant.name)}</span>)}
+      </div>
+      {syncError && <div className="board-sync-error" role="alert">{syncError}</div>}
     </main>
   )
 }

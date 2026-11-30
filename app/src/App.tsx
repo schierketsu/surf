@@ -1,22 +1,22 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import BoardCanvas from './BoardCanvas'
-import { loadBoard } from './boardStorage'
-import { renderBoardPreview } from './boardPreview'
-import { loadFolderState, saveFolderState } from './folderStorage'
+import { createBoard, deleteBoard, listBoards, migrateLegacyBoards, renameBoard, type BoardSummary } from './boardStorage'
+import { createPublicFolder, deletePublicFolder, editPublicFolder, importLegacyPublicFolders,
+  listPublicFolders, loadFolderState, publicFoldersSocket, saveFolderState, togglePublicBoardFolder,
+  type BoardScope } from './folderStorage'
+import { authLogin, authLogout, authMe, setProfileAuthenticated } from './demoProfile'
 import TemplateControl from './components/TemplateControl/TemplateControl'
 import { TEXT_COLORS } from './components/TextToolbar/TextToolbar'
 import menuIcon from '../../assets/dots_hor.svg'
+import authKeyIcon from './assets/auth-key.png'
 import './HomeScreen.css'
 
-const boards = [
-  { id: 'id1', name: 'Шаблон', createdAt: '24-11-2026' },
-  { id: 'id2', name: 'Шаблон 2', createdAt: '24-11-2026' },
-] as const
-type BoardId = typeof boards[number]['id']
+type BoardId = string
 const boardPath = (id: BoardId) => `/doska/${id}`
-const DASHBOARD_PAGE_COUNT = 10
 const CARDS_PER_PAGE = 15
 const MAX_FOLDER_NAME_LENGTH = 12
+const MAX_BOARD_NAME_LENGTH = 10
+const MAX_FOLDERS_PER_SCOPE = 5
 const FOLDER_COLORS = TEXT_COLORS.filter(({ name }) => name !== 'Белый' && name !== 'Жёлтый')
 
 function paginationItems(current: number, total: number): Array<number | 'ellipsis'> {
@@ -37,19 +37,27 @@ function paginationItems(current: number, total: number): Array<number | 'ellips
 }
 
 function currentPage() {
-  return boards.find((board) => window.location.pathname === boardPath(board.id))?.id ?? 'home'
+  return window.location.pathname.startsWith('/doska/')
+    ? decodeURIComponent(window.location.pathname.slice('/doska/'.length)) : 'home'
 }
 
 export default function App() {
+  const [boards, setBoards] = useState<BoardSummary[]>([])
+  const [boardError, setBoardError] = useState('')
   const [page, setPage] = useState(currentPage)
+  const [authenticated, setAuthenticated] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
   const [dashboardPage, setDashboardPage] = useState(1)
+  const [activeScope, setActiveScope] = useState<BoardScope>('public')
   const [previews, setPreviews] = useState<Record<string, string>>({})
   const [openBoardMenuId, setOpenBoardMenuId] = useState<BoardId | null>(null)
   const [openFolderMenuId, setOpenFolderMenuId] = useState<string | null>(null)
   const [folderMenuColorsOpen, setFolderMenuColorsOpen] = useState(false)
-  const [foldersActive, setFoldersActive] = useState(false)
   const [folderState, setFolderState] = useState(loadFolderState)
-  const [folderDraft, setFolderDraft] = useState<{ id?: string; name: string; color: string } | null>(null)
+  const legacyFolderStateRef = useRef(folderState)
+  const legacyImportAttemptedRef = useRef(false)
+  const folderRefreshSeqRef = useRef(0)
+  const [folderDraft, setFolderDraft] = useState<{ id?: string; name: string; color: string; scope: BoardScope } | null>(null)
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null)
   const [folderMenuOpensLeft, setFolderMenuOpensLeft] = useState(false)
   const saveBoardRef = useRef<(() => Promise<string>) | null>(null)
@@ -60,8 +68,100 @@ export default function App() {
   const addFolderRef = useRef<HTMLButtonElement>(null)
   const isEditingFolder = folderDraft !== null
   const isCreatingFolder = folderDraft !== null && !folderDraft.id
+  const publicFolders = folderState.folders.filter((folder) => folder.scope === 'public')
+  const activeFolderCount = folderState.folders.filter((folder) => folder.scope === activeScope).length
+  const assignedFolders = Object.fromEntries(boards.map((board) => [board.id,
+    folderState.folders.filter((folder) => folder.scope === board.scope
+      && folderState.boardFolders[board.id]?.includes(folder.id))])) as Record<BoardId, typeof publicFolders>
+  const visibleBoards = boards.filter((board) => board.scope === activeScope
+    && (!selectedFolderId || assignedFolders[board.id].some((folder) => folder.id === selectedFolderId))
+    && board.name.toLocaleLowerCase('ru-RU').includes(searchQuery.trim().toLocaleLowerCase('ru-RU')))
+    .sort((first, second) => new Date(second.createdAt).getTime() - new Date(first.createdAt).getTime())
+  const dashboardPageCount = Math.max(1, Math.ceil(visibleBoards.length / CARDS_PER_PAGE))
+
+  useEffect(() => setDashboardPage((current) => Math.min(current, dashboardPageCount)), [dashboardPageCount])
+  useEffect(() => {
+    if (selectedFolderId && !folderState.folders.some((folder) => folder.id === selectedFolderId)) {
+      setSelectedFolderId(null)
+      setOpenFolderMenuId(null)
+    }
+  }, [folderState, selectedFolderId])
+
+  useEffect(() => {
+    let active = true
+    const refresh = () => { void authMe().then((value) => {
+      if (!active) return
+      setAuthenticated(value)
+      setProfileAuthenticated(value)
+      void listBoards().then(setBoards)
+      if (value) void refreshPublicFolders(true).catch(() => setBoardError('Не удалось перенести общие папки'))
+    }).catch(() => { if (active) setBoardError('Не удалось проверить вход') }) }
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => { active = false; window.removeEventListener('focus', refresh) }
+  }, [])
+
+  const submitLogin = async () => {
+    try {
+      await authLogin()
+      setAuthenticated(true)
+      setProfileAuthenticated(true)
+      setBoardError('')
+      setBoards(await listBoards())
+      await refreshPublicFolders(true)
+    } catch (error) { setBoardError(error instanceof Error ? error.message : 'Не удалось войти') }
+  }
+
+  const leaveProfile = async () => {
+    try {
+      await authLogout()
+      setAuthenticated(false)
+      setProfileAuthenticated(false)
+      setActiveScope('public')
+      setSelectedFolderId(null)
+      setBoards(await listBoards())
+    } catch { setBoardError('Не удалось выйти') }
+  }
 
   useEffect(() => saveFolderState(folderState), [folderState])
+  const refreshPublicFolders = async (allowLegacyImport = false) => {
+    const sequence = ++folderRefreshSeqRef.current
+    let shared = await listPublicFolders()
+    if (allowLegacyImport && !legacyImportAttemptedRef.current) {
+      legacyImportAttemptedRef.current = true
+      if (!shared.folders.length && legacyFolderStateRef.current.folders.some((folder) => folder.scope === 'public')) {
+        await importLegacyPublicFolders(legacyFolderStateRef.current)
+        shared = await listPublicFolders()
+      }
+    }
+    if (sequence !== folderRefreshSeqRef.current) return
+    setFolderState((current) => {
+      const personal = current.folders.filter((folder) => folder.scope === 'mine')
+      const personalIds = new Set(personal.map((folder) => folder.id))
+      const personalAssignments = Object.fromEntries(Object.entries(current.boardFolders).map(([boardId, ids]) =>
+        [boardId, ids.filter((id) => personalIds.has(id))]))
+      return { folders: [...personal, ...shared.folders],
+        boardFolders: { ...personalAssignments, ...shared.boardFolders } }
+    })
+  }
+  useEffect(() => {
+    let stopped = false
+    let socket: WebSocket | null = null
+    let retry: number | undefined
+    const refresh = () => { void refreshPublicFolders().catch(() => {
+      if (!stopped) setBoardError('Не удалось загрузить общие папки. Проверьте соединение с сервером.')
+    }) }
+    const connect = () => {
+      if (stopped) return
+      socket = publicFoldersSocket()
+      socket.onmessage = refresh
+      socket.onclose = () => { if (!stopped) retry = window.setTimeout(connect, 2000) }
+    }
+    refresh()
+    connect()
+    const interval = window.setInterval(refresh, 5000)
+    return () => { stopped = true; window.clearInterval(interval); window.clearTimeout(retry); socket?.close() }
+  }, [])
   useEffect(() => {
     if (!isEditingFolder) return
     const input = folderNameRef.current
@@ -125,14 +225,18 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false
-    Promise.all(boards.map(async (board) => {
-      try {
-        const saved = await loadBoard(board.id)
-        return [board.id, saved ? await renderBoardPreview(saved) : ''] as const
+    const refresh = () => { void listBoards().then((items) => {
+      if (!cancelled) {
+        setBoards(items)
+        setPreviews(Object.fromEntries(items.map((item) => [item.id, item.preview])))
+        setBoardError('')
       }
-      catch { return [board.id, ''] as const }
-    })).then((entries) => { if (!cancelled) setPreviews(Object.fromEntries(entries)) })
-    return () => { cancelled = true }
+    }).catch(() => { if (!cancelled) setBoardError('Не удалось загрузить доски. Проверьте соединение с сервером.') }) }
+    void migrateLegacyBoards().catch((error) => console.error('Не удалось перенести локальные доски', error))
+      .finally(refresh)
+    window.addEventListener('focus', refresh)
+    const interval = window.setInterval(refresh, 5000)
+    return () => { cancelled = true; window.removeEventListener('focus', refresh); window.clearInterval(interval) }
   }, [])
 
   useEffect(() => {
@@ -153,75 +257,175 @@ export default function App() {
     try {
       const preview = await saveBoardRef.current?.()
       if (preview !== undefined) setPreviews((current) => ({ ...current, [page]: preview }))
-    } catch (error) { console.error('Не удалось сохранить доску', error) }
+    } catch (error) { console.error('Не удалось сохранить доску', error); return }
     window.history.pushState(null, '', '/')
     setPage('home')
+    void listBoards().then(setBoards).catch(() => setBoardError('Не удалось обновить список досок'))
+  }
+
+  const addBoard = async () => {
+    const name = window.prompt('Название новой доски', 'Доска')?.trim()
+    if (!name) return
+    if ([...name].length > MAX_BOARD_NAME_LENGTH) {
+      setBoardError('Название доски — не больше 10 символов')
+      return
+    }
+    try {
+      const created = await createBoard(name, activeScope,
+        activeScope === 'public' ? selectedFolderId ?? undefined : undefined)
+      if (selectedFolderId) {
+        if (activeScope === 'mine') setFolderState((current) => ({ ...current,
+          boardFolders: { ...current.boardFolders, [created.id]: [selectedFolderId] } }))
+        else await refreshPublicFolders()
+      }
+      setBoards((current) => [...current, created])
+      setSearchQuery('')
+      setDashboardPage(1)
+      setBoardError('')
+    }
+    catch { setBoardError('Не удалось создать доску') }
+  }
+  const editBoardName = async (board: BoardSummary) => {
+    const name = window.prompt('Название доски', board.name)?.trim()
+    if (!name || name === board.name) return
+    if ([...name].length > MAX_BOARD_NAME_LENGTH) {
+      setBoardError('Название доски — не больше 10 символов')
+      return
+    }
+    try { const changed = await renameBoard(board.id, name); setBoards((current) => current.map((item) => item.id === board.id ? changed : item)); setOpenBoardMenuId(null) }
+    catch { setBoardError('Не удалось переименовать доску') }
+  }
+  const removeBoard = async (board: BoardSummary) => {
+    if (!window.confirm(`Удалить доску «${board.name}» для всех участников?`)) return
+    try {
+      await deleteBoard(board.id)
+      setBoards((current) => current.filter((item) => item.id !== board.id))
+      setFolderState((current) => ({ ...current, boardFolders: Object.fromEntries(Object.entries(current.boardFolders).filter(([id]) => id !== board.id)) }))
+      setOpenBoardMenuId(null)
+    } catch { setBoardError('Не удалось удалить доску') }
   }
 
   const changeDashboardPage = (nextPage: number) => {
-    if (nextPage < 1 || nextPage > DASHBOARD_PAGE_COUNT) return
+    if (nextPage < 1 || nextPage > dashboardPageCount) return
     setOpenBoardMenuId(null)
     setDashboardPage(nextPage)
     window.requestAnimationFrame(() => window.scrollTo(0, 0))
   }
 
-  const startFolder = () => {
-    setFoldersActive(true)
+  const selectScope = (scope: BoardScope) => {
+    setActiveScope(scope)
+    setSelectedFolderId(null)
+    setFolderDraft(null)
+    setOpenBoardMenuId(null)
     setOpenFolderMenuId(null)
-    if (folderDraft) { folderNameRef.current?.focus(); return }
-    setFolderDraft({ name: 'Без названия', color: '#272727' })
+    setDashboardPage(1)
   }
 
-  const saveFolder = () => {
+  const startFolder = (scope: BoardScope) => {
+    if (folderState.folders.filter((folder) => folder.scope === scope).length >= MAX_FOLDERS_PER_SCOPE) {
+      setBoardError('В разделе может быть не больше 5 папок.')
+      return
+    }
+    setActiveScope(scope)
+    setSelectedFolderId(null)
+    setOpenFolderMenuId(null)
+    if (folderDraft?.scope === scope) { folderNameRef.current?.focus(); return }
+    const used = new Set(folderState.folders.filter((folder) => folder.scope === scope)
+      .map((folder) => folder.color.toUpperCase()))
+    const color = FOLDER_COLORS.find(({ value }) => !used.has(value.toUpperCase()))?.value ?? '#272727'
+    setFolderDraft({ name: 'Без названия', color, scope })
+  }
+
+  const saveFolder = async () => {
     if (!folderDraft) return
     const name = folderDraft.name.trim().slice(0, MAX_FOLDER_NAME_LENGTH).trim() || 'Без названия'
+    if (folderDraft.scope === 'public') {
+      try {
+        if (folderDraft.id) await editPublicFolder(folderDraft.id, name, folderDraft.color)
+        else await createPublicFolder(name, folderDraft.color)
+        await refreshPublicFolders()
+        setFolderDraft(null)
+        setBoardError('')
+      } catch {
+        setBoardError('Не удалось сохранить общую папку. Возможно, цвет уже занят.')
+      }
+      return
+    }
     if (folderDraft.id) {
       setFolderState((current) => ({ ...current, folders: current.folders.map((folder) =>
         folder.id === folderDraft.id ? { ...folder, name, color: folderDraft.color } : folder) }))
     } else {
-      const folder = { id: crypto.randomUUID(), name, color: folderDraft.color }
-      setFolderState((current) => ({ ...current, folders: [folder, ...current.folders] }))
+      if (folderState.folders.filter((folder) => folder.scope === folderDraft.scope).length >= MAX_FOLDERS_PER_SCOPE) {
+        setBoardError('В разделе может быть не больше 5 папок.')
+        setFolderDraft(null)
+        return
+      }
+      const id = crypto.randomUUID()
+      const scope = folderDraft.scope
+      const preferredColor = folderDraft.color
+      setFolderState((current) => {
+        const inScope = current.folders.filter((folder) => folder.scope === scope)
+        if (inScope.length >= MAX_FOLDERS_PER_SCOPE) return current
+        const used = new Set(inScope.map((folder) => folder.color.toUpperCase()))
+        const color = !used.has(preferredColor.toUpperCase()) ? preferredColor
+          : FOLDER_COLORS.find(({ value }) => !used.has(value.toUpperCase()))?.value
+        if (!color) return current
+        return { ...current, folders: [{ id, name, color, scope }, ...current.folders] }
+      })
     }
     setFolderDraft(null)
   }
 
-  const deleteFolder = (id: string) => {
+  const deleteFolder = async (id: string) => {
+    if (folderState.folders.some((folder) => folder.id === id && folder.scope === 'public')) {
+      try { await deletePublicFolder(id); await refreshPublicFolders() }
+      catch { setBoardError('Не удалось удалить общую папку'); return }
+    } else {
     setFolderState((current) => ({
       folders: current.folders.filter((folder) => folder.id !== id),
       boardFolders: Object.fromEntries(Object.entries(current.boardFolders).map(([boardId, folderIds]) =>
         [boardId, folderIds.filter((folderId) => folderId !== id)])),
     }))
+    }
     if (selectedFolderId === id) { setSelectedFolderId(null); setDashboardPage(1) }
     setOpenFolderMenuId(null)
     setFolderMenuColorsOpen(false)
   }
 
-  const changeFolderColor = (id: string, color: string) => {
-    setFolderState((current) => ({ ...current, folders: current.folders.map((folder) =>
-      folder.id === id ? { ...folder, color } : folder) }))
+  const changeFolderColor = async (id: string, color: string) => {
+    const folder = folderState.folders.find((item) => item.id === id)
+    if (folder?.scope === 'public') {
+      try { await editPublicFolder(id, folder.name, color); await refreshPublicFolders() }
+      catch { setBoardError('Не удалось изменить цвет общей папки'); return }
+    } else {
+    setFolderState((current) => {
+      const target = current.folders.find((folder) => folder.id === id)
+      if (!target || current.folders.some((folder) => folder.id !== id && folder.scope === target.scope
+        && folder.color.toUpperCase() === color.toUpperCase())) return current
+      return { ...current, folders: current.folders.map((folder) => folder.id === id ? { ...folder, color } : folder) }
+    })
+    }
     setOpenFolderMenuId(null)
     setFolderMenuColorsOpen(false)
   }
 
-  const toggleBoardFolder = (boardId: BoardId, folderId: string) => {
-    setFolderState((current) => {
-      const assigned = current.boardFolders[boardId] ?? []
-      const next = assigned.includes(folderId) ? assigned.filter((id) => id !== folderId) : [...assigned, folderId]
-      return { ...current, boardFolders: { ...current.boardFolders, [boardId]: next } }
-    })
+  const toggleBoardFolder = async (boardId: BoardId, folderId: string) => {
+    if (folderState.folders.some((folder) => folder.id === folderId && folder.scope === 'mine')) {
+      setFolderState((current) => {
+        const assigned = current.boardFolders[boardId] ?? []
+        const next = assigned.includes(folderId) ? assigned.filter((id) => id !== folderId) : [...assigned, folderId]
+        return { ...current, boardFolders: { ...current.boardFolders, [boardId]: next } }
+      })
+      return
+    }
+    try { await togglePublicBoardFolder(boardId, folderId); await refreshPublicFolders() }
+    catch { setBoardError('Не удалось изменить папку доски') }
   }
-
-  const assignedFolders = Object.fromEntries(boards.map((board) => [board.id,
-    folderState.folders.filter((folder) => folderState.boardFolders[board.id]?.includes(folder.id))])) as Record<BoardId, typeof folderState.folders>
-  const visibleBoards = selectedFolderId
-    ? boards.filter((board) => assignedFolders[board.id].some((folder) => folder.id === selectedFolderId))
-    : boards
 
   const folderEditor = folderDraft && <div className="home-screen__folder-draft" ref={folderEditorRef}>
     <input ref={folderNameRef} value={folderDraft.name}
       aria-label={folderDraft.id ? 'Название папки' : 'Название новой папки'}
       maxLength={MAX_FOLDER_NAME_LENGTH}
-      style={{ color: folderDraft.color }}
       onChange={(event) => setFolderDraft((current) => current && { ...current, name: event.target.value })}
       onKeyDown={(event) => {
         if (event.key === 'Enter') saveFolder()
@@ -236,59 +440,62 @@ export default function App() {
     </button>
   </div>
 
+  const scope = activeScope
+
   if (page === 'home') return <main className="home-screen">
     <aside className="home-screen__sidebar" aria-label="Боковая панель">
       <nav className="home-screen__sidebar-nav" aria-label="Разделы досок">
-        <button className="home-screen__all-boards" type="button"
-          aria-current={selectedFolderId === null ? 'page' : undefined}
-          onClick={() => setSelectedFolderId(null)}>Публичные доски</button>
+        {(['mine', 'public'] as const).map((section) => <button className="home-screen__all-boards"
+          key={section} type="button"
+          data-active={activeScope === section}
+          aria-current={activeScope === section && selectedFolderId === null ? 'page' : undefined}
+          onClick={() => selectScope(section)}>{section === 'mine' ? 'Личные доски' : 'Публичные доски'}</button>)}
+        <div className="home-screen__board-section">
         <div className="home-screen__folders-row">
-          <button className="home-screen__folders" type="button" aria-expanded={foldersActive}
-            aria-controls="home-screen-folder-list"
-            onClick={() => { setFoldersActive((current) => !current)
-              setOpenFolderMenuId(null); setFolderMenuColorsOpen(false) }}>
+          <div className="home-screen__folders" aria-label="Папки">
             <svg className="home-screen__folders-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
                 d="M3 19V6a1 1 0 0 1 1-1h4.032a1 1 0 0 1 .768.36l1.9 2.28a1 1 0 0 0 .768.36H16a1 1 0 0 1 1 1v1M3 19l3-8h15l-3 8H3Z" />
             </svg>
-            Папки<span className="home-screen__filter-arrow" aria-hidden="true" />
-          </button>
-          <button className="home-screen__add-folder" type="button" aria-label="Добавить папку" ref={addFolderRef}
-            onClick={startFolder}>
+          </div>
+          <button className="home-screen__add-folder" type="button" aria-label={`Добавить папку в ${scope === 'mine' ? 'Личные доски' : 'Публичные доски'}`}
+            title={activeFolderCount >= MAX_FOLDERS_PER_SCOPE ? 'Максимум 5 папок в разделе' : undefined}
+            disabled={activeFolderCount >= MAX_FOLDERS_PER_SCOPE}
+            ref={activeScope === scope ? addFolderRef : undefined} onClick={() => startFolder(scope)}>
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
             </svg>
           </button>
         </div>
-        {foldersActive && <div className="home-screen__folder-list" id="home-screen-folder-list">
-          {folderDraft && !folderDraft.id && folderEditor}
-          {folderState.folders.map((folder) => folderDraft?.id === folder.id ? <div key={folder.id}>{folderEditor}</div>
+        <div className="home-screen__folder-list" id={`home-screen-folder-list-${scope}`}>
+          {folderDraft?.scope === scope && !folderDraft.id && folderEditor}
+          {folderState.folders.filter((folder) => folder.scope === scope).map((folder) => folderDraft?.id === folder.id ? <div key={folder.id}>{folderEditor}</div>
             : <div className={`home-screen__folder-row${openFolderMenuId === folder.id ? ' home-screen__folder-row--menu-open' : ''}`}
               key={folder.id} ref={openFolderMenuId === folder.id ? folderMenuRef : undefined}>
               <button className="home-screen__folder-item" type="button"
                 aria-current={selectedFolderId === folder.id ? 'page' : undefined}
-                style={{ color: folder.color }} onClick={() => { setSelectedFolderId(folder.id); setDashboardPage(1) }}
-                onDoubleClick={() => {
-                  setFolderDraft({ id: folder.id, name: folder.name, color: folder.color })
-                  setOpenFolderMenuId(null)
-                }}>
-                {folder.name}
-              </button>
-              <button className="home-screen__card-menu-button home-screen__folder-menu-button" type="button"
-                aria-label={`Меню папки ${folder.name}`} aria-expanded={openFolderMenuId === folder.id}
+                aria-expanded={openFolderMenuId === folder.id}
                 aria-controls={openFolderMenuId === folder.id ? `folder-menu-${folder.id}` : undefined}
                 onClick={() => {
                   setOpenBoardMenuId(null)
                   setFolderMenuColorsOpen(false)
-                  setOpenFolderMenuId((current) => current === folder.id ? null : folder.id)
+                  if (activeScope === scope && selectedFolderId === folder.id) {
+                    setOpenFolderMenuId((current) => current === folder.id ? null : folder.id)
+                  } else {
+                    setActiveScope(scope)
+                    setSelectedFolderId(folder.id)
+                    setOpenFolderMenuId(null)
+                    setDashboardPage(1)
+                  }
                 }}>
-                <img src={menuIcon} alt="" aria-hidden="true" />
+                <span className="home-screen__folder-bookmark" style={{ backgroundColor: folder.color }} aria-hidden="true" />
+                <span className="home-screen__folder-name">{folder.name}</span>
               </button>
               {openFolderMenuId === folder.id && <div className="home-screen__folder-action-menu" id={`folder-menu-${folder.id}`}
                 role="menu" aria-label={`Действия с папкой ${folder.name}`}>
                 <button type="button" role="menuitem" onClick={() => deleteFolder(folder.id)}>Удалить</button>
                 <button type="button" role="menuitem" onClick={() => {
-                  setFolderDraft({ id: folder.id, name: folder.name, color: folder.color })
+                  setFolderDraft({ ...folder })
                   setOpenFolderMenuId(null)
                 }}>Изменить название</button>
                 <button type="button" role="menuitem" aria-expanded={folderMenuColorsOpen}
@@ -297,38 +504,64 @@ export default function App() {
                 {folderMenuColorsOpen && <div className="home-screen__folder-action-colors"
                   id={`folder-menu-colors-${folder.id}`} role="group" aria-label="Цвет папки">
                   {FOLDER_COLORS.map(({ name, value }) => <button key={value} type="button"
-                    className="home-screen__folder-color" aria-label={name} title={name}
+                    className="home-screen__folder-color"
+                    aria-label={folderState.folders.some((item) => item.id !== folder.id && item.scope === folder.scope
+                      && item.color.toUpperCase() === value.toUpperCase()) ? `${name} — уже используется` : name}
+                    title={folderState.folders.some((item) => item.id !== folder.id && item.scope === folder.scope
+                      && item.color.toUpperCase() === value.toUpperCase()) ? `${name} — уже используется` : name}
+                    disabled={folderState.folders.some((item) => item.id !== folder.id && item.scope === folder.scope
+                      && item.color.toUpperCase() === value.toUpperCase())}
                     aria-pressed={folder.color === value} style={{ backgroundColor: value }}
                     onClick={() => changeFolderColor(folder.id, value)} />)}
                 </div>}
               </div>}
             </div>)}
-        </div>}
+        </div>
+        </div>
       </nav>
       <div className="home-screen__profile">
         <span className="home-screen__avatar" aria-hidden="true" />
         <span className="home-screen__profile-details">
-          <span>Саламон Михаил</span>
-          <span className="home-screen__profile-role">Роль в системе</span>
+          <span>{authenticated ? 'Саламон М.' : 'Аноним'}</span>
+          <span className="home-screen__profile-role">{authenticated ? 'Администратор' : 'Гость'}</span>
         </span>
+        <button className="home-screen__auth-button" type="button"
+          onClick={() => { if (authenticated) void leaveProfile(); else void submitLogin() }}
+          title={authenticated ? 'Выйти' : 'Войти как Саламон М.'}
+          aria-label={authenticated ? 'Выйти из профиля' : 'Войти как Саламон М.'}>
+          {authenticated
+            ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5" />
+                <path d="M9 12h12m-5-5 5 5-5 5" />
+              </svg>
+            : <img src={authKeyIcon} alt="" aria-hidden="true" />}
+        </button>
       </div>
     </aside>
     <section className="home-screen__content" aria-label="Список досок">
       <div className="home-screen__header">
-        <input className="home-screen__search" type="text" aria-label="Поиск досок" placeholder="Поиск досок" />
+        <input className="home-screen__search" type="search" aria-label="Поиск досок" placeholder="Поиск досок"
+          value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setDashboardPage(1) }} />
       </div>
       <div className="home-screen__actions">
-        <button className="home-screen__create" type="button" disabled>Новая доска</button>
+        <button className="home-screen__create" type="button" disabled={!authenticated}
+          title={!authenticated ? 'Для создания доски войдите как Саламон М.' : undefined}
+          onClick={() => { void addBoard() }}>Новая доска</button>
         <div className="home-screen__sort-controls" aria-label="Фильтры досок">
-          <button className="home-screen__filter home-screen__filter--disabled" type="button" disabled>Дата</button>
-          <button className="home-screen__filter home-screen__filter--disabled" type="button" disabled>
-            Сортировать<span className="home-screen__filter-arrow" aria-hidden="true" />
+          <button className="home-screen__filter" type="button" disabled>Дата создания</button>
+          <button className="home-screen__filter" type="button" disabled>
+            Сначала новые<span className="home-screen__filter-arrow" aria-hidden="true" />
           </button>
         </div>
       </div>
+      {boardError && <p role="alert" className="home-screen__error">{boardError}</p>}
       <div className="home-screen__grid">
-        {selectedFolderId && visibleBoards.length === 0 && <p className="home-screen__empty-folder">В папке пока нет досок</p>}
-        {(selectedFolderId || dashboardPage === 1) && visibleBoards.map((board) => <div className="home-screen__item" key={board.id}>
+        {activeScope === 'mine' && !selectedFolderId && visibleBoards.length === 0 && !searchQuery &&
+          <p className="home-screen__empty-folder">В разделе «Мои доски» пока пусто</p>}
+        {selectedFolderId && visibleBoards.length === 0 && !searchQuery &&
+          <p className="home-screen__empty-folder">В папке пока нет досок</p>}
+        {searchQuery && visibleBoards.length === 0 && <p className="home-screen__empty-folder">Доски не найдены</p>}
+        {(selectedFolderId ? visibleBoards : visibleBoards.slice((dashboardPage - 1) * CARDS_PER_PAGE, dashboardPage * CARDS_PER_PAGE)).map((board) => <div className="home-screen__item" key={board.id}>
           <div className={`home-screen__thumbnail-wrap${openBoardMenuId === board.id ? ' home-screen__thumbnail-wrap--menu-open' : ''}`}
             ref={openBoardMenuId === board.id ? boardMenuRef : undefined}>
             <a className="home-screen__thumbnail home-screen__thumbnail--active"
@@ -356,30 +589,27 @@ export default function App() {
                   aria-controls={`board-folder-options-${board.id}`}>Отнести к папке</button>
                 <div className="home-screen__board-folder-options" id={`board-folder-options-${board.id}`}
                   role="group" aria-label="Папки доски">
-                  {folderState.folders.length === 0 && <span className="home-screen__no-folders">Папок пока нет</span>}
-                  {folderState.folders.map((folder) => <label className="home-screen__board-folder-option" key={folder.id}>
+                  {folderState.folders.filter((folder) => folder.scope === board.scope).length === 0 &&
+                    <span className="home-screen__no-folders">Папок пока нет</span>}
+                  {folderState.folders.filter((folder) => folder.scope === board.scope).map((folder) =>
+                    <label className="home-screen__board-folder-option" key={folder.id}>
                     <input type="checkbox" checked={folderState.boardFolders[board.id]?.includes(folder.id) ?? false}
                       onChange={() => toggleBoardFolder(board.id, folder.id)} />
                     <span style={{ color: folder.color }}>{folder.name}</span>
                   </label>)}
                 </div>
               </div>
-              <button className="home-screen__card-menu-item" type="button" disabled>Сведения</button>
-              <button className="home-screen__card-menu-item" type="button" disabled>Удалить</button>
+              <button className="home-screen__card-menu-item home-screen__card-menu-item--active" type="button"
+                onClick={() => { void editBoardName(board) }}>Переименовать</button>
+              <button className="home-screen__card-menu-item home-screen__card-menu-item--active" type="button"
+                onClick={() => { void removeBoard(board) }}>Удалить</button>
             </div>}
           </div>
-          <span className="home-screen__name">{board.name}
-            <span className="home-screen__board-id">#{board.id.toUpperCase()}</span>
-          </span>
-          <span className="home-screen__created">Дата создания: {board.createdAt}</span>
-        </div>)}
-        {!selectedFolderId && Array.from({ length: CARDS_PER_PAGE - (dashboardPage === 1 ? boards.length : 0) }, (_, index) =>
-          <div className="home-screen__item home-screen__item--placeholder" key={`${dashboardPage}-${index}`}>
-          <div className="home-screen__thumbnail" />
-          <span className="home-screen__name">Заглушка</span>
+          <span className="home-screen__name">{board.name}</span>
+          <span className="home-screen__created">Дата создания: {new Date(board.createdAt).toLocaleDateString('ru-RU')}</span>
         </div>)}
       </div>
-      {!selectedFolderId && <nav className="home-screen__pagination" aria-label="Страницы досок">
+      {!selectedFolderId && dashboardPageCount > 1 && <nav className="home-screen__pagination" aria-label="Страницы досок">
         <button type="button" className="home-screen__pagination-arrow" aria-label="Предыдущая страница"
           disabled={dashboardPage === 1} onClick={() => changeDashboardPage(dashboardPage - 1)}>
           <svg className="home-screen__chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -387,13 +617,13 @@ export default function App() {
               strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
-        {paginationItems(dashboardPage, DASHBOARD_PAGE_COUNT).map((item, index) => item === 'ellipsis'
+        {paginationItems(dashboardPage, dashboardPageCount).map((item, index) => item === 'ellipsis'
           ? <span className="home-screen__pagination-ellipsis" aria-hidden="true" key={`ellipsis-${index}`}>…</span>
           : <button type="button" key={item} aria-label={`Страница ${item}`}
               aria-current={item === dashboardPage ? 'page' : undefined}
               onClick={() => changeDashboardPage(item)}>{item}</button>)}
         <button type="button" className="home-screen__pagination-arrow" aria-label="Следующая страница"
-          disabled={dashboardPage === DASHBOARD_PAGE_COUNT} onClick={() => changeDashboardPage(dashboardPage + 1)}>
+          disabled={dashboardPage === dashboardPageCount} onClick={() => changeDashboardPage(dashboardPage + 1)}>
           <svg className="home-screen__chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M8.5 5 L15.5 12 L8.5 19" stroke="currentColor" strokeWidth="2.5"
               strokeLinecap="round" strokeLinejoin="round" />

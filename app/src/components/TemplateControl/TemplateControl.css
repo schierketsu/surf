@@ -77,6 +77,5 @@
   cursor: pointer;
 }
 
-.template-control__menu-item:hover:not(:disabled) { background: var(--control-hover); }
-.template-control__menu-item:disabled { color: #9b9b9b; cursor: default; }
+.template-control__menu-item:hover { background: var(--control-hover); }
 .template-control__menu-item:focus-visible { outline: 2px solid #0057ff; }

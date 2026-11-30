@@ -576,11 +576,12 @@ type Props = {
   preview: { tail: Anchor; head: Anchor } | null
   layers: Map<string, number>
   multiSelectedIds: string[]
+  remoteLocks: Record<string, string>
   onSelect: (id: string, additive?: boolean) => void
   onDrag: (drag: ArrowDrag) => void
 }
 
-export default function ArrowLayer({ arrows, texts, geometries, view, selectedId, multiSelectedIds, preview, layers, onSelect, onDrag }: Props) {
+export default function ArrowLayer({ arrows, texts, geometries, view, selectedId, multiSelectedIds, remoteLocks, preview, layers, onSelect, onDrag }: Props) {
   const selectedGeometry = selectedId ? geometries.get(selectedId) : null
   const selectedBendHandles = selectedGeometry && 'bendHandles' in selectedGeometry ? selectedGeometry.bendHandles : null
   const topLayer = Math.max(0, ...layers.values()) + 1
@@ -606,6 +607,9 @@ export default function ArrowLayer({ arrows, texts, geometries, view, selectedId
       : sideDirection(undefined, { x: end.x - start.x, y: end.y - start.y })
     const tailShaft = { x: start.x + tailDirection.x * 16, y: start.y + tailDirection.y * 16 }
     return <g key={id}>
+      {remoteLocks[id] && <path d={`${path} L ${tip.x} ${tip.y}`} fill="none" stroke={remoteLocks[id]}
+        strokeWidth={9 / view.scale} strokeLinecap="round" opacity={.8}
+        style={{ pointerEvents: 'stroke', cursor: 'not-allowed' }} />}
       {groupSelected && <path d={`${path} L ${tip.x} ${tip.y}`} fill="none" stroke="#0057ff"
         strokeWidth={7 / view.scale} strokeLinecap="round" opacity={.32} pointerEvents="none" />}
       <path d={path} fill="none" stroke={color} strokeWidth={3} strokeLinecap="round"
@@ -641,7 +645,7 @@ export default function ArrowLayer({ arrows, texts, geometries, view, selectedId
       style={{ zIndex: layers.get(arrow.id) ?? 1 }}
       width={BOARD_WIDTH} height={BOARD_HEIGHT} viewBox={`0 0 ${BOARD_WIDTH} ${BOARD_HEIGHT}`}>
       {markerDefs(scope, arrow.color)}
-      {draw(arrow.id, arrow.tail, arrow.head, arrow.color, true,
+      {draw(arrow.id, arrow.tail, arrow.head, arrow.color, !remoteLocks[arrow.id],
         arrow.dash ?? 'solid', arrow.shape ?? 'curved', arrow.tailEnd ?? 'none', arrow.headEnd ?? 'arrow', geometries.get(arrow.id)!, scope,
         multiSelectedIds.includes(arrow.id))}
     </svg>

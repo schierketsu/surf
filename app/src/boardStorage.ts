@@ -6,59 +6,89 @@ import type { TextItem } from './components/TextBox/TextBox'
 import type { BoardImageItem } from './components/BoardImage/BoardImage'
 
 export type SavedBoard = {
-  id: string
-  version: 1
-  texts: TextItem[]
-  stickers: StickerItem[]
-  tables: TableItem[]
-  drawings: DrawingItem[]
-  images: BoardImageItem[]
-  arrows: Arrow[]
-  layerOrder: string[]
-  preview: string
+  id: string; version: 1; texts: TextItem[]; stickers: StickerItem[]; tables: TableItem[]
+  drawings: DrawingItem[]; images: BoardImageItem[]; arrows: Arrow[]; layerOrder: string[]; preview: string
+}
+export type BoardSummary = { id: string; name: string; createdAt: string; updatedAt: string; preview: string; scope: 'mine' | 'public' }
+export type Participant = { id: string; name: string; color: string }
+export type ObjectKind = 'texts' | 'stickers' | 'tables' | 'drawings' | 'images' | 'arrows'
+export const OBJECT_KINDS: ObjectKind[] = ['texts', 'stickers', 'tables', 'drawings', 'images', 'arrows']
+export type BoardPatch = {
+  changes: Partial<{ [K in ObjectKind]: SavedBoard[K] }>
+  removed: Partial<Record<ObjectKind, string[]>>
+  layerOrder?: string[]; preview?: string
 }
 
-const DATABASE_NAME = 'doska-boards'
-const STORE_NAME = 'boards'
-let databasePromise: Promise<IDBDatabase> | null = null
-let writeQueue: Promise<void> = Promise.resolve()
-
-function database() {
-  if (!databasePromise) databasePromise = new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DATABASE_NAME, 1)
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE_NAME, { keyPath: 'id' })
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-  }).catch((error) => {
-    databasePromise = null
-    throw error
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, { cache: init?.method && init.method !== 'GET' ? 'default' : 'no-store',
+    ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
+  if (!response.ok) throw new Error(`Сервер вернул ${response.status}`)
+  if (response.status === 204) return undefined as T
+  return response.json() as Promise<T>
+}
+export const listBoards = () => request<BoardSummary[]>('/api/boards')
+export const createBoard = (name: string, scope: 'mine' | 'public', folderId?: string) =>
+  request<BoardSummary>('/api/boards', { method: 'POST', body: JSON.stringify({ name, scope, folderId }) })
+export const renameBoard = (id: string, name: string) => request<BoardSummary>(`/api/boards/${encodeURIComponent(id)}`, {
+  method: 'PATCH', body: JSON.stringify({ name }),
+})
+export const deleteBoard = (id: string) => request<void>(`/api/boards/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export const loadBoard = (id: string) => request<{ content: SavedBoard; revision: number }>(`/api/boards/${encodeURIComponent(id)}`)
+export async function migrateLegacyBoards() {
+  const open = indexedDB.open('doska-boards', 1)
+  const database = await new Promise<IDBDatabase | null>((resolve) => {
+    open.onsuccess = () => resolve(open.result)
+    open.onerror = () => resolve(null)
+    open.onupgradeneeded = () => { open.transaction?.abort(); resolve(null) }
   })
-  return databasePromise
-}
-
-export async function loadBoard(id: string): Promise<SavedBoard | null> {
-  const db = await database()
-  return new Promise((resolve, reject) => {
-    const request = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(id)
-    request.onsuccess = () => {
-      const value = request.result as SavedBoard | undefined
-      resolve(value?.version === 1 ? value : null)
+  if (!database) return
+  try {
+    for (const id of ['id1', 'id2']) {
+      const content = await new Promise<SavedBoard | null>((resolve) => {
+        const request = database.transaction('boards', 'readonly').objectStore('boards').get(id)
+        request.onsuccess = () => resolve(request.result ?? null)
+        request.onerror = () => resolve(null)
+      })
+      if (!content || !OBJECT_KINDS.some((kind) => content[kind]?.length)) continue
+      await request(`/api/boards/${id}/import-legacy`, { method: 'POST', body: JSON.stringify({ content }) })
     }
-    request.onerror = () => reject(request.error)
-  })
+  } finally { database.close() }
 }
-
-export function saveBoard(board: SavedBoard): Promise<void> {
-  const write = writeQueue.catch(() => {}).then(async () => {
-    const db = await database()
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction(STORE_NAME, 'readwrite')
-      transaction.objectStore(STORE_NAME).put(board)
-      transaction.oncomplete = () => resolve()
-      transaction.onerror = () => reject(transaction.error)
-      transaction.onabort = () => reject(transaction.error)
+export const sendBoardPatch = (id: string, patch: BoardPatch, sessionToken: string) => request<{ revision: number }>(
+  `/api/boards/${encodeURIComponent(id)}/patch`, { method: 'POST', body: JSON.stringify(patch),
+    headers: { 'X-Board-Session': sessionToken } })
+export function boardSocket(id: string): WebSocket {
+  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return new WebSocket(`${protocol}//${location.host}/api/boards/${encodeURIComponent(id)}/ws`)
+}
+export function diffBoard(previous: SavedBoard, next: SavedBoard): BoardPatch | null {
+  const patch: BoardPatch = { changes: {}, removed: {} }
+  for (const kind of OBJECT_KINDS) {
+    const oldItems = new Map((previous[kind] as { id: string }[]).map((item) => [item.id, JSON.stringify(item)]))
+    const newItems = next[kind] as { id: string }[]
+    const changed = newItems.filter((item) => oldItems.get(item.id) !== JSON.stringify(item))
+    const newIds = new Set(newItems.map((item) => item.id))
+    const removed = (previous[kind] as { id: string }[]).filter((item) => !newIds.has(item.id)).map((item) => item.id)
+    if (changed.length) (patch.changes as Record<string, unknown>)[kind] = changed
+    if (removed.length) patch.removed[kind] = removed
+  }
+  if (JSON.stringify(previous.layerOrder) !== JSON.stringify(next.layerOrder)) patch.layerOrder = next.layerOrder
+  if (previous.preview !== next.preview) patch.preview = next.preview
+  return Object.keys(patch.changes).length || Object.keys(patch.removed).length || patch.layerOrder || patch.preview !== undefined ? patch : null
+}
+export function applyBoardPatch(board: SavedBoard, patch: BoardPatch): SavedBoard {
+  const next = { ...board }
+  for (const kind of OBJECT_KINDS) {
+    const removed = new Set(patch.removed[kind] ?? [])
+    const updates = new Map(((patch.changes[kind] ?? []) as { id: string }[]).map((item) => [item.id, item]))
+    const current = (board[kind] as { id: string }[]).filter((item) => !removed.has(item.id)).map((item) => {
+      const update = updates.get(item.id)
+      if (update) updates.delete(item.id)
+      return update ?? item
     })
-  })
-  writeQueue = write
-  return write
+    ;(next as unknown as Record<string, unknown>)[kind] = [...current, ...updates.values()]
+  }
+  if (patch.layerOrder) next.layerOrder = patch.layerOrder
+  if (patch.preview !== undefined) next.preview = patch.preview
+  return next
 }

@@ -143,6 +143,15 @@ h6 {
   pointer-events: none;
 }
 
+.board-object-lock-outline {
+  position: absolute;
+  box-sizing: border-box;
+  border-style: solid;
+  border-radius: 5px;
+  pointer-events: auto;
+  cursor: not-allowed;
+}
+
 .board-arrows {
   position: absolute;
   z-index: 2;
@@ -226,4 +235,24 @@ h6 {
   margin: 4px -8px;
   background: #e7e9ed;
 }
+.board-presence { position: fixed; z-index: 40; top: 16px; right: 16px; display: flex; align-items: center;
+  height: 44px; gap: 8px; padding: 8px 12px; border-radius: var(--control-radius);
+  background: var(--control-background); box-shadow: var(--control-shadow);
+  font: 14px/1.2 'Doska', Arial, sans-serif; color: #272727; }
+.board-presence__avatar { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 50%;
+  color: #fff; font-size: 12px; }
+.board-sync-error { position: fixed; top: 20px; left: 50%; z-index: 1000;
+  transform: translateX(-50%); width: max-content; max-width: min(360px, calc(100vw - 32px));
+  padding: 10px 12px; border-radius: 10px; background: var(--control-background);
+  box-shadow: var(--control-shadow); color: #E60023; font: 13px/1.35 'Doska', Arial, sans-serif;
+  text-align: center; pointer-events: none; }
+.board-sync-error--loading { display: grid; justify-items: center; gap: 8px; pointer-events: auto; }
+.board-remote-cursor { position: absolute; z-index: 39; width: 26px; height: 26px; pointer-events: none; }
+.board-remote-cursor__pointer { display: block; width: 26px; height: 26px;
+  -webkit-mask: url('/cursor.svg') center / 26px 26px no-repeat;
+  mask: url('/cursor.svg') center / 26px 26px no-repeat; }
+.board-remote-cursor > span:last-child { position: absolute; top: 20px; left: 20px; padding: 4px 8px;
+  border-radius: 5px; color: #fff; white-space: nowrap; font: 14px/1.2 'Doska', Arial, sans-serif; }
+.board--loading { display: grid; place-content: center; gap: 12px; text-align: center; }
+.board--loading button { justify-self: center; padding: 8px 14px; border: 0; border-radius: 8px; background: #fff; cursor: pointer; }
 

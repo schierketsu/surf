@@ -33,9 +33,6 @@ export default function TemplateControl({ name, onReturn }: { name: string; onRe
       {open && <div id="template-control-menu" className="template-control__menu" role="menu">
         <button className="template-control__menu-item" type="button" role="menuitem"
           onClick={() => { setOpen(false); onReturn() }}>Вернуться</button>
-        {Array.from({ length: 6 }, (_, index) =>
-          <button className="template-control__menu-item" type="button" role="menuitem"
-            key={index} disabled>Заглушка</button>)}
       </div>}
     </div>
   )

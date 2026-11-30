@@ -1,17 +1,33 @@
 # Обновление сайта
 
+На сервере проект Docker Compose находится в `/opt/doska`, PostgreSQL хранит данные в томе
+`doska_postgres_data`, а пароль задан в `/opt/doska/.env`. Nginx проксирует `/api/` на API.
+Оставляйте один процесс API: WebSocket-подключения и список присутствующих хранятся в его памяти.
+Для сохранения входа после перезапуска API добавьте в `/opt/doska/.env` постоянный `SESSION_SECRET`
+и `COOKIE_SECURE=true`. Вход пока выполняется одним нажатием без пароля и доступен всем посетителям.
+
+`deploy.ps1` собирает клиент и загружает его вместе с текущими `server/` и `compose.yaml`.
+API обновляется первым; скрипт проверяет `/api/health`, после чего переключает статическую сборку.
+При ошибке API он возвращает прежние файлы и пытается восстановить прежний контейнер.
+Укажите **существующий** каталог Docker Compose через `-RemoteApiDir`. Скрипт обновит
+`compose.yaml` и `server/`, но не тронет `.env` и том базы данных. Клиент собирается во временном
+каталоге, поэтому работающий локальный Vite не мешает установке зависимостей.
+
 Откройте PowerShell на своём компьютере и запустите:
 
 ```powershell
-& "C:\Users\crump\Desktop\W\doska\surf\ops\deploy.ps1"
+& ".\ops\deploy.ps1" -RemoteApiDir '/opt/doska'
 ```
 
-Перед запуском остановите локальный сервер разработки (`Ctrl+C` в его окне PowerShell). Скрипт берёт текущий локальный код из `app`, переустанавливает зависимости, собирает сайт и загружает сборку на `user1@176.123.165.39`. Коммит и `git push` не требуются. По умолчанию используется SSH-ключ `%USERPROFILE%\Desktop\id_rsa`. Скрипт находит `scp.exe` и `ssh.exe` в Windows OpenSSH или Git for Windows, даже если они отсутствуют в `PATH`.
+Скрипт берёт текущий локальный код, устанавливает зависимости клиента, собирает сайт и загружает его
+на `user1@176.123.165.39`. Коммит и `git push` не требуются. По умолчанию используется SSH-ключ
+`%USERPROFILE%\Desktop\id_rsa`. Скрипт находит `scp.exe` и `ssh.exe` в Windows OpenSSH или Git for Windows,
+даже если они отсутствуют в `PATH`.
 
 Если PowerShell запрещает запуск `.ps1`, выполните:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\crump\Desktop\W\doska\surf\ops\deploy.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\ops\deploy.ps1" -RemoteApiDir '/opt/doska'
 ```
 
 Если SSH зависает на обмене баннером, отключите VPN и повторите запуск. Скрипт переключает существующий сайт через ссылку `/var/www/doska/current`; если такой ссылки нет, он остановится без переключения сайта.
