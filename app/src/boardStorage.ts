@@ -22,9 +22,14 @@ export type BoardPatch = {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { cache: init?.method && init.method !== 'GET' ? 'default' : 'no-store',
     ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
-  if (!response.ok) throw new Error(`Сервер вернул ${response.status}`)
+  if (!response.ok) throw new ApiError(response.status)
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
+}
+export class ApiError extends Error {
+  constructor(readonly status: number) {
+    super(`Сервер вернул ${status}`)
+  }
 }
 export const listBoards = () => request<BoardSummary[]>('/api/boards')
 export const createBoard = (name: string, scope: 'mine' | 'public', folderId?: string) =>
@@ -43,14 +48,21 @@ export async function migrateLegacyBoards() {
   })
   if (!database) return
   try {
+    const available = new Set((await listBoards()).map((board) => board.id))
     for (const id of ['id1', 'id2']) {
+      if (!available.has(id)) continue
       const content = await new Promise<SavedBoard | null>((resolve) => {
         const request = database.transaction('boards', 'readonly').objectStore('boards').get(id)
         request.onsuccess = () => resolve(request.result ?? null)
         request.onerror = () => resolve(null)
       })
       if (!content || !OBJECT_KINDS.some((kind) => content[kind]?.length)) continue
-      await request(`/api/boards/${id}/import-legacy`, { method: 'POST', body: JSON.stringify({ content }) })
+      try {
+        await request(`/api/boards/${id}/import-legacy`, { method: 'POST', body: JSON.stringify({ content }) })
+      } catch (error) {
+        // Older installations may no longer have the original template boards.
+        if (!(error instanceof ApiError && error.status === 404)) throw error
+      }
     }
   } finally { database.close() }
 }

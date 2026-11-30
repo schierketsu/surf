@@ -247,7 +247,11 @@ h6 {
   box-shadow: var(--control-shadow); color: #E60023; font: 13px/1.35 'Doska', Arial, sans-serif;
   text-align: center; pointer-events: none; }
 .board-sync-error--loading { display: grid; justify-items: center; gap: 8px; pointer-events: auto; }
-.board-remote-cursor { position: absolute; z-index: 39; width: 26px; height: 26px; pointer-events: none; }
+.board-remote-cursor { position: absolute; z-index: 39; width: 26px; height: 26px; pointer-events: none;
+  transition: left 55ms linear, top 55ms linear; }
+@media (prefers-reduced-motion: reduce) {
+  .board-remote-cursor { transition: none; }
+}
 .board-remote-cursor__pointer { display: block; width: 26px; height: 26px;
   -webkit-mask: url('/cursor.svg') center / 26px 26px no-repeat;
   mask: url('/cursor.svg') center / 26px 26px no-repeat; }

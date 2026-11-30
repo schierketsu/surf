@@ -18,11 +18,12 @@ import DrawingToolbar from './components/DrawingToolbar/DrawingToolbar'
 import BoardImage, { type BoardImageItem, type PdfFramePage } from './components/BoardImage/BoardImage'
 import type { DocumentImportMode } from './documentImport'
 import type { LayerAction } from './components/LayerMenuItems'
-import { applyBoardPatch, boardSocket, diffBoard, loadBoard, sendBoardPatch,
+import { ApiError, applyBoardPatch, boardSocket, diffBoard, loadBoard, sendBoardPatch,
   type BoardPatch, type Participant, type SavedBoard } from './boardStorage'
 import { renderBoardPreview } from './boardPreview'
 import { boardObjectIds, normalizeLayerOrder } from './boardLayers'
 import { AUTH_CHANGED_EVENT, profileName } from './demoProfile'
+import RemoteCursors, { participantTextColor, type RemoteCursorsHandle } from './RemoteCursors'
 
 type View = { scale: number; x: number; y: number }
 type SelectionRect = { left: number; top: number; width: number; height: number }
@@ -40,6 +41,7 @@ const INITIAL_TEXT_HEIGHT = 24
 const INITIAL_STICKER_SIZE = 160
 const VISIBLE_EDGE_GAP = 8
 const ARROW_DRAG_THRESHOLD = 6
+const CURSOR_SEND_INTERVAL_MS = 33
 const OBJECT_CLIPBOARD_TYPE = 'application/x-doska-objects+json'
 const OBJECT_CLIPBOARD_PREFIX = 'DOSKA_OBJECTS_V1:'
 const FRAME_PAGE_CLIPBOARD_TYPE = 'application/x-doska-frame-page+json'
@@ -49,13 +51,6 @@ type ObjectClipboard = { version: 1; texts: TextItem[]; stickers: StickerItem[];
 type FramePageClipboard = { version: 1; frameId: string; pages: PdfFramePage[] }
 type FramePageSelection = { frameId: string; pageIds: string[]; anchorId: string }
 type ObjectLock = { objectId: string; participantId: string; color: string }
-function participantTextColor(color: string) {
-  if (color.toUpperCase() === '#00C853') return '#fff'
-  const channels = [1, 3, 5].map((index) => parseInt(color.slice(index, index + 2), 16) / 255)
-    .map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
-  const luminance = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722
-  return luminance > 0.179 ? '#272727' : '#fff'
-}
 function participantInitial(name: string) {
   return Array.from(name.trim())[0]?.toLocaleUpperCase('ru-RU') ?? 'А'
 }
@@ -470,7 +465,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   const [snapAnchor, setSnapAnchor] = useState<Anchor | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [participants, setParticipants] = useState<Participant[]>([])
-  const [remoteCursors, setRemoteCursors] = useState<Record<string, Point>>({})
+  const remoteCursorsRef = useRef<RemoteCursorsHandle>(null)
   const [syncError, setSyncError] = useState('')
   const [connected, setConnected] = useState(false)
   const [objectLocks, setObjectLocks] = useState<Record<string, ObjectLock>>({})
@@ -478,6 +473,9 @@ export default function BoardCanvas({ boardId, saveRef }: {
   const serverBoardRef = useRef<SavedBoard | null>(null)
   const currentBoardRef = useRef<SavedBoard | null>(null)
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const writeGenerationRef = useRef(0)
+  const writeRecoveryRef = useRef(false)
+  const disposedRef = useRef(false)
   const revisionRef = useRef(-1)
   const socketRef = useRef<WebSocket | null>(null)
   const selfIdRef = useRef('')
@@ -533,10 +531,12 @@ export default function BoardCanvas({ boardId, saveRef }: {
     const next = preview === undefined ? local : { ...local, preview }
     const patch = diffBoard(previous, next)
     if (!patch) return writeQueueRef.current
+    const generation = writeGenerationRef.current
     serverBoardRef.current = applyBoardPatch(previous, patch)
-    writeQueueRef.current = writeQueueRef.current.then(async () => {
+    const write = writeQueueRef.current.then(async () => {
       let delay = 1000
       for (;;) {
+        if (disposedRef.current || generation !== writeGenerationRef.current) return
         try {
           if (!sessionTokenRef.current) {
             await new Promise<void>((resolve) => window.setTimeout(resolve, 150))
@@ -546,19 +546,40 @@ export default function BoardCanvas({ boardId, saveRef }: {
           setSyncError('')
           return
         } catch (error) {
-          if (String(error).includes('404')) {
+          if (disposedRef.current || generation !== writeGenerationRef.current) return
+          if (error instanceof ApiError && error.status === 404) {
             setSyncError('Доска удалена. Изменения не могут быть сохранены.')
             throw error
           }
-          if (String(error).includes('423') || String(error).includes('409')) {
-            setSyncError(String(error).includes('423')
-              ? 'Объект занят другим участником. Изменение отменено.'
-              : 'Изменение отменено: объект уже не был выделен.')
-            const { content, revision } = await loadBoard(boardId)
-            const board = { ...content, id: boardId }
-            serverBoardRef.current = board
-            revisionRef.current = revision
-            displayBoard(board)
+          if (error instanceof ApiError && [403, 409, 423].includes(error.status)) {
+            // The queued patches were based on a selection or session that is no longer valid.
+            writeGenerationRef.current += 1
+            writeRecoveryRef.current = true
+            serverBoardRef.current = null
+            serverGrantedSelectionRef.current.clear()
+            grantedSelectionRef.current.clear()
+            setGrantedSelectionIds([])
+            setSyncError(error.status === 423 ? 'Объект занят другим участником. Изменение отменено.'
+              : error.status === 409 ? 'Изменение отменено: объект уже не был выделен.'
+                : 'Соединение с доской прервано. Изменение отменено.')
+            if (error.status === 403) {
+              sessionTokenRef.current = ''
+              socketRef.current?.close()
+            }
+            try {
+              const { content, revision } = await loadBoard(boardId)
+              if (disposedRef.current) return
+              const board = { ...content, id: boardId }
+              serverBoardRef.current = board
+              revisionRef.current = revision
+              displayBoard(board)
+              requestSelection(desiredSelectionRef.current)
+            } catch (reloadError) {
+              if (!disposedRef.current) setSyncError('Не удалось обновить доску. Перезагрузите страницу.')
+              console.error('Не удалось обновить доску после ошибки сохранения', reloadError)
+            } finally {
+              writeRecoveryRef.current = false
+            }
             return
           }
           setSyncError('Нет связи с сервером. Сохранение повторится автоматически.')
@@ -567,7 +588,8 @@ export default function BoardCanvas({ boardId, saveRef }: {
         }
       }
     })
-    return writeQueueRef.current
+    writeQueueRef.current = write.catch(() => {})
+    return write
   }
 
   useEffect(() => {
@@ -575,6 +597,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }, [selectedFramePage, selectedImageId])
 
   useEffect(() => {
+    disposedRef.current = false
     let cancelled = false
     loadBoard(boardId).then(({ content, revision }) => {
       if (cancelled) return
@@ -585,7 +608,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
       setLoaded(true)
     }).catch((error) => { console.error('Не удалось загрузить доску', error)
       if (!cancelled) setSyncError('Не удалось загрузить доску. Проверьте соединение с сервером.') })
-    return () => { cancelled = true }
+    return () => { cancelled = true; disposedRef.current = true; writeGenerationRef.current += 1 }
   }, [boardId])
 
   useEffect(() => {
@@ -609,8 +632,9 @@ export default function BoardCanvas({ boardId, saveRef }: {
             requestSelection(desiredSelectionRef.current)
             socket?.send(JSON.stringify({ type: 'profile', name: profileName() }))
           }
-          acceptServerBoard({ ...message.content, id: boardId }, message.revision)
+          if (!writeRecoveryRef.current) acceptServerBoard({ ...message.content, id: boardId }, message.revision)
         } else if (message.type === 'patch' && message.patch && message.revision !== undefined) {
+          if (writeRecoveryRef.current) return
           if (message.revision <= revisionRef.current) return
           if (message.revision > revisionRef.current + 1) {
             void loadBoard(boardId).then(({ content, revision }) => acceptServerBoard({ ...content, id: boardId }, revision))
@@ -620,8 +644,6 @@ export default function BoardCanvas({ boardId, saveRef }: {
           if (previous) acceptServerBoard(applyBoardPatch(previous, message.patch), message.revision)
         } else if (message.type === 'presence') {
           setParticipants(message.participants ?? [])
-          const ids = new Set((message.participants ?? []).map((item) => item.id))
-          setRemoteCursors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => ids.has(id))))
         } else if (message.type === 'locks') {
           setObjectLocks(Object.fromEntries((message.locks ?? []).map((lock) => [lock.objectId, lock])))
         } else if (message.type === 'selection-result' && message.requestId === selectionRequestRef.current) {
@@ -636,12 +658,8 @@ export default function BoardCanvas({ boardId, saveRef }: {
             setMultiSelectedIds([]); setEditingId(null); setEditingStickerId(null)
           }
         } else if (message.type === 'cursor' && message.participantId) {
-          setRemoteCursors((current) => {
-            if (message.x == null || message.y == null) {
-              const next = { ...current }; delete next[message.participantId!]; return next
-            }
-            return { ...current, [message.participantId!]: { x: message.x, y: message.y } as Point }
-          })
+          remoteCursorsRef.current?.setCursor(message.participantId,
+            message.x == null || message.y == null ? null : { x: message.x, y: message.y })
         }
         else if (message.type === 'deleted') { window.location.assign('/') }
       }
@@ -654,7 +672,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
         setGrantedSelectionIds([])
         setObjectLocks({})
         setParticipants([])
-        setRemoteCursors({})
+        remoteCursorsRef.current?.clear()
         timer = window.setTimeout(connect, 2000)
       }
     }
@@ -2697,7 +2715,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
         const view = viewRef.current
         const board = boardRef.current
         if (!socket || socket.readyState !== WebSocket.OPEN || !view || !board) return
-        if (performance.now() - lastCursorAtRef.current < 50) return
+        if (performance.now() - lastCursorAtRef.current < CURSOR_SEND_INTERVAL_MS) return
         lastCursorAtRef.current = performance.now()
         const bounds = board.getBoundingClientRect()
         const x = (event.clientX - bounds.left - view.x) / view.scale
@@ -3058,16 +3076,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
         atMinZoom={zoomLimits.atMin}
         atMaxZoom={zoomLimits.atMax}
       />
-      {viewState && participants.filter((participant) => participant.id !== selfIdRef.current).map((participant) => {
-        const point = remoteCursors[participant.id]
-        if (!point) return null
-        return <div key={participant.id} className="board-remote-cursor"
-          style={{ left: viewState.x + point.x * viewState.scale - 6, top: viewState.y + point.y * viewState.scale - 3 }}>
-          <span className="board-remote-cursor__pointer" style={{ backgroundColor: participant.color }} aria-hidden="true" />
-          <span title={participant.name} style={{ backgroundColor: participant.color,
-            color: participantTextColor(participant.color) }}>{participant.name}</span>
-        </div>
-      })}
+      <RemoteCursors ref={remoteCursorsRef} participants={participants} selfId={selfIdRef.current} view={viewState} />
       <div className="board-presence" role="status" aria-live="polite"
         aria-label={connected ? `Участников на доске: ${participants.length}` : 'Подключение к доске'}>
         {participants.slice(0, 5).map((participant, index) => <span key={participant.id}

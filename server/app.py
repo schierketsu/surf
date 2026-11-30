@@ -154,6 +154,15 @@ def apply_patch(content: dict, patch: BoardPatch):
     return content
 
 
+def check_patch_locks(content: dict, patch: BoardPatch, locks: dict[str, str], sender_id: str):
+    existing = {item["id"] for kind in KINDS for item in content.get(kind, [])}
+    changed = {item["id"] for items in patch.changes.values() for item in items}
+    removed = {object_id for ids in patch.removed.values() for object_id in ids}
+    affected = (changed | removed) & existing
+    if any(locks.get(object_id) not in (None, sender_id) for object_id in affected):
+        raise HTTPException(423, "Object is locked by another participant")
+
+
 def content_of(row):
     value = row["content"]
     return json.loads(value) if isinstance(value, str) else value
@@ -515,15 +524,9 @@ async def persist_patch(board_id: str, patch: BoardPatch, sender_id: str):
                 if current is None:
                     raise HTTPException(404, "Board not found")
                 previous = content_of(current)
-                existing = {item["id"] for kind in KINDS for item in previous.get(kind, [])}
-                changed = {item["id"] for items in patch.changes.values() for item in items}
                 removed = {object_id for ids in patch.removed.values() for object_id in ids}
                 locks = app.state.locks.get(board_id, {})
-                affected = (changed | removed) & existing
-                if any(locks.get(object_id) not in (None, sender_id) for object_id in affected):
-                    raise HTTPException(423, "Object is locked by another participant")
-                if any(locks.get(object_id) is None for object_id in affected):
-                    raise HTTPException(409, "Select the object before editing")
+                check_patch_locks(previous, patch, locks, sender_id)
                 content = apply_patch(previous, patch)
                 revision = current["revision"] + 1
                 await connection.execute("""UPDATE boards SET content = $2::jsonb, revision = $3,

@@ -1,7 +1,10 @@
 import unittest
 import asyncio
 
-from app import BoardPatch, PARTICIPANT_COLORS, app, apply_patch, empty_content, participant_color, set_selection
+from fastapi import HTTPException
+
+from app import (BoardPatch, PARTICIPANT_COLORS, app, apply_patch, check_patch_locks,
+                 empty_content, participant_color, set_selection)
 
 
 class PatchTests(unittest.TestCase):
@@ -17,6 +20,21 @@ class PatchTests(unittest.TestCase):
         content["stickers"] = [{"id": "a"}, {"id": "b"}]
         result = apply_patch(content, BoardPatch(removed={"stickers": ["a"]}))
         self.assertEqual(result["stickers"], [{"id": "b"}])
+
+    def test_free_object_can_be_deleted_without_selection(self):
+        content = empty_content()
+        content["stickers"] = [{"id": "free"}]
+        patch = BoardPatch(removed={"stickers": ["free"]})
+        check_patch_locks(content, patch, {}, "first")
+        self.assertEqual(apply_patch(content, patch)["stickers"], [])
+
+    def test_other_participants_selection_still_blocks_deletion(self):
+        content = empty_content()
+        content["stickers"] = [{"id": "taken"}]
+        patch = BoardPatch(removed={"stickers": ["taken"]})
+        with self.assertRaises(HTTPException) as error:
+            check_patch_locks(content, patch, {"taken": "second"}, "first")
+        self.assertEqual(error.exception.status_code, 423)
 
     def test_html_is_cleaned_before_broadcast(self):
         content = apply_patch(empty_content(), BoardPatch(changes={"texts": [

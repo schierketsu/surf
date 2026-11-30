@@ -8,7 +8,6 @@ import { authLogin, authLogout, authMe, setProfileAuthenticated } from './demoPr
 import TemplateControl from './components/TemplateControl/TemplateControl'
 import { TEXT_COLORS } from './components/TextToolbar/TextToolbar'
 import menuIcon from '../../assets/dots_hor.svg'
-import authKeyIcon from './assets/auth-key.png'
 import './HomeScreen.css'
 
 type BoardId = string
@@ -529,12 +528,15 @@ export default function App() {
           onClick={() => { if (authenticated) void leaveProfile(); else void submitLogin() }}
           title={authenticated ? 'Выйти' : 'Войти как Саламон М.'}
           aria-label={authenticated ? 'Выйти из профиля' : 'Войти как Саламон М.'}>
-          {authenticated
-            ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5" />
-                <path d="M9 12h12m-5-5 5 5-5 5" />
-              </svg>
-            : <img src={authKeyIcon} alt="" aria-hidden="true" />}
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            {authenticated ? <>
+              <path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5" />
+              <path d="M9 12h12m-5-5 5 5-5 5" />
+            </> : <>
+              <path d="M14 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5" />
+              <path d="M15 12H3m5-5-5 5 5 5" />
+            </>}
+          </svg>
         </button>
       </div>
     </aside>
