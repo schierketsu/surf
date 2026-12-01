@@ -123,6 +123,45 @@ function tableClipboardText(table: TableItem, selectedCells: string[]) {
   }).join('\n')
 }
 
+function externalTableCells(clipboard: DataTransfer): TableCellData[][] | null {
+  const html = clipboard.getData('text/html')
+  const table = html ? new DOMParser().parseFromString(html, 'text/html').querySelector('table') : null
+  if (table) {
+    const rows = [...table.querySelectorAll('tr')].filter((row) => row.closest('table') === table)
+    const cells: TableCellData[][] = []
+    for (const [rowIndex, row] of rows.entries()) {
+      cells[rowIndex] ??= []
+      for (const source of [...row.children].filter((child) => child.matches('td, th'))) {
+        let column = 0
+        while (cells[rowIndex][column]) column += 1
+        const content = source.cloneNode(true) as HTMLElement
+        content.querySelectorAll('table').forEach((nested) => nested.remove())
+        const text = (content.textContent ?? '').replace(/\s+/g, ' ').trim()
+        const rowSpan = Math.min((source as HTMLTableCellElement).rowSpan || 1, rows.length - rowIndex)
+        const colSpan = Math.min((source as HTMLTableCellElement).colSpan || 1, 50)
+        cells[rowIndex][column] = { ...createTableCell(), text,
+          ...(rowSpan > 1 ? { rowSpan } : {}), ...(colSpan > 1 ? { colSpan } : {}) }
+        for (let dy = 0; dy < rowSpan; dy += 1) {
+          cells[rowIndex + dy] ??= []
+          for (let dx = 0; dx < colSpan; dx += 1) {
+            if (dy || dx) cells[rowIndex + dy][column + dx] = { ...createTableCell(), mergedInto: `${rowIndex}:${column}` }
+          }
+        }
+      }
+    }
+    const columns = Math.max(0, ...cells.map((row) => row.length))
+    if (rows.length && columns) return cells.map((row) =>
+      Array.from({ length: columns }, (_, column) => row[column] ?? createTableCell()))
+  }
+
+  const plain = clipboard.getData('text/plain').replace(/\r\n?/g, '\n').replace(/\n+$/, '')
+  if (!plain.includes('\t')) return null
+  const rows = plain.split('\n').map((row) => row.split('\t'))
+  const columns = Math.max(...rows.map((row) => row.length))
+  return rows.map((row) => Array.from({ length: columns }, (_, column) =>
+    ({ ...createTableCell(), text: row[column]?.replace(/\s+/g, ' ').trim() ?? '' })))
+}
+
 function mergeTableCells(table: TableItem, selectedCells: string[]) {
   if (selectedCells.length < 2) return null
   const coordinates = selectedCells.map((key) => key.split(':').map(Number))
@@ -1885,6 +1924,32 @@ export default function BoardCanvas({ boardId, saveRef }: {
     setSelectedArrowId(null)
   }
 
+  const pasteExternalTable = (cells: TableCellData[][]) => {
+    const board = boardRef.current
+    const view = viewRef.current
+    if (!board || !view || !cells.length || !cells[0]?.length) return false
+    const columns = cells[0].length
+    const cellWidth = Math.max(TABLE_CELL_WIDTH, Math.min(320, Math.floor(960 / columns)))
+    const rowHeights = cells.map((row) => Math.max(TABLE_CELL_HEIGHT, ...row.map((cell) => {
+      const charactersPerLine = Math.max(1, Math.floor((cellWidth - 16) / 8))
+      const lines = cell.text.split('\n').reduce((total, line) => total + Math.max(1, Math.ceil(line.length / charactersPerLine)), 0)
+      return Math.min(400, lines * 20 + 16)
+    })))
+    const width = columns * cellWidth
+    const height = rowHeights.reduce((total, value) => total + value, 0)
+    const centerX = (board.clientWidth / 2 - view.x) / view.scale
+    const centerY = (board.clientHeight / 2 - view.y) / view.scale
+    const id = crypto.randomUUID()
+    const x = Math.max(0, Math.min(BOARD_WIDTH - width, centerX - width / 2))
+    const y = Math.max(0, Math.min(BOARD_HEIGHT - height, centerY - height / 2))
+    setTables((current) => [...current, { id, x, y, cells, cellWidth,
+      columnWidths: Array(columns).fill(cellWidth), cellHeight: TABLE_CELL_HEIGHT,
+      rowHeights, rowMinHeights: [...rowHeights], fontSize: 16 }])
+    placeNewObjectsOnTop([id])
+    selectTable(id)
+    return true
+  }
+
   useEffect(() => {
     const editableTarget = (target: EventTarget | null) => target instanceof HTMLElement
       && (target.isContentEditable || Boolean(target.closest('input, textarea, select')))
@@ -1948,6 +2013,13 @@ export default function BoardCanvas({ boardId, saveRef }: {
         objectClipboardRef.current = payload
         pasteObjects(payload)
         return
+      }
+      if (event.clipboardData) {
+        const cells = externalTableCells(event.clipboardData)
+        if (cells && pasteExternalTable(cells)) {
+          event.preventDefault()
+          return
+        }
       }
       const itemFiles = Array.from(event.clipboardData?.items ?? [])
         .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
