@@ -1,5 +1,6 @@
 .home-screen {
   --sidebar-width: 240px;
+  --sidebar-item-background: #fafafa;
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   width: 100%;
@@ -30,7 +31,7 @@
   padding: 10px 12px;
   border: 0;
   border-radius: 8px;
-  background: #fafafa;
+  background: var(--sidebar-item-background);
   color: var(--text);
   text-align: left;
   cursor: pointer;
@@ -68,7 +69,7 @@
   padding: 0;
   border: 0;
   border-radius: 6px;
-  background: var(--canvas-background);
+  background: var(--sidebar-item-background);
   color: var(--text);
   cursor: pointer;
 }
@@ -145,7 +146,7 @@
   overflow: hidden;
   border: 0;
   border-radius: 8px;
-  background: #fafafa;
+  background: var(--sidebar-item-background);
   color: var(--text);
   font-weight: 400;
   text-align: left;
@@ -228,7 +229,7 @@
   flex: none;
   border: 0;
   border-radius: 6px;
-  background: var(--canvas-background);
+  background: var(--sidebar-item-background);
   color: var(--text);
   cursor: pointer;
 }
@@ -412,7 +413,7 @@
   transition: opacity 140ms ease;
 }
 
-.home-screen__card-menu-button img { width: 24px; height: 24px; pointer-events: none; }
+.home-screen__card-menu-button img { width: 18px; height: 18px; pointer-events: none; }
 .home-screen__card-menu-button:focus-visible { outline: 2px solid #8a8a8a; outline-offset: 2px; }
 .home-screen__thumbnail-wrap:hover .home-screen__card-menu-button,
 .home-screen__thumbnail-wrap:focus-within .home-screen__card-menu-button,
@@ -517,6 +518,76 @@
   font-size: 14px;
   line-height: 1.3;
 }
+
+.home-screen__board-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 28px;
+  overflow-y: auto;
+  border: 0;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 16px 48px rgb(39 39 39 / 18%);
+  color: var(--text);
+}
+
+.home-screen__board-dialog::backdrop { background: rgb(39 39 39 / 40%); }
+.home-screen__board-dialog input {
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  outline: none;
+  background: var(--sidebar-item-background);
+  color: var(--text);
+  font: inherit;
+}
+.home-screen__board-dialog input::placeholder { color: #929292; }
+.home-screen__board-dialog input:focus { border-color: #8a8a8a; }
+.home-screen__board-dialog input[aria-invalid="true"] { border-color: #e60023; }
+.home-screen__publicity-row { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; }
+.home-screen__publicity-switch {
+  display: flex;
+  align-items: center;
+  width: 46px;
+  height: 26px;
+  padding: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: #a4a4a4;
+  cursor: pointer;
+  transition: background-color .18s ease;
+}
+.home-screen__publicity-switch[data-checked="true"] { background: #0057ff; }
+.home-screen__publicity-switch:disabled { opacity: .55; cursor: default; }
+.home-screen__publicity-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 16%);
+  transition: transform .18s ease;
+}
+.home-screen__publicity-switch[data-checked="true"] .home-screen__publicity-thumb { transform: translateX(20px); }
+.home-screen__dialog-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 24px; }
+.home-screen__dialog-actions button {
+  width: 100%;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--control-hover);
+  color: var(--text);
+  cursor: pointer;
+}
+.home-screen__dialog-actions button:hover:not(:disabled) { background: #e9e9e9; }
+.home-screen__dialog-actions .home-screen__dialog-submit { background: #0057ff; color: #fff; }
+.home-screen__dialog-actions .home-screen__dialog-submit:hover:not(:disabled) { background: #0047d6; }
+.home-screen__dialog-actions button:disabled { opacity: .55; cursor: default; }
+.home-screen__board-dialog button:focus-visible { outline: 2px solid #8a8a8a; outline-offset: 2px; }
 
 .home-screen__pagination {
   display: flex;

@@ -100,7 +100,7 @@ try {
     & $sshExe @sshOptions -tt $sshTarget "sudo bash /tmp/activate-release.sh /tmp/$archiveName $release"
     if ($LASTEXITCODE -ne 0) { throw 'Server activation failed. The previous site should still be available; check the SSH output.' }
 
-    Write-Host "Deployed client and API to https://doska.vtbdev.ru/ (release $release)."
+    Write-Host "Deployed client, API and Gotenberg to https://doska.vtbdev.ru/ (release $release)."
 }
 finally {
     Remove-Item -LiteralPath $archivePath -ErrorAction SilentlyContinue

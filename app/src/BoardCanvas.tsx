@@ -16,7 +16,7 @@ import StickerToolbar from './components/StickerToolbar/StickerToolbar'
 import Drawing, { drawingPath, type DrawingItem } from './components/Drawing/Drawing'
 import DrawingToolbar from './components/DrawingToolbar/DrawingToolbar'
 import BoardImage, { type BoardImageItem, type PdfFramePage } from './components/BoardImage/BoardImage'
-import type { DocumentImportMode } from './documentImport'
+import { documentAsPdf, type DocumentImportMode } from './documentImport'
 import type { LayerAction } from './components/LayerMenuItems'
 import { ApiError, applyBoardPatch, boardSocket, diffBoard, loadBoard, sendBoardPatch,
   type BoardPatch, type Participant, type SavedBoard } from './boardStorage'
@@ -810,8 +810,8 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }
 
   const addDocumentFile = async (file: File, mode: DocumentImportMode) => {
-    if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
-      throw new Error('Поддерживаются только PDF-файлы')
+    if (!/\.(pdf|doc|docx|ppt|pptx)$/i.test(file.name)) {
+      throw new Error('Поддерживаются PDF, Word и PowerPoint')
     }
     const board = boardRef.current
     const view = viewRef.current
@@ -819,7 +819,8 @@ export default function BoardCanvas({ boardId, saveRef }: {
     const center = { x: (board.clientWidth / 2 - view.x) / view.scale,
       y: (board.clientHeight / 2 - view.y) / view.scale }
     const { importPdfPages } = await import('./pdfImport')
-    const pages = await importPdfPages(file, center, mode)
+    const pdf = await documentAsPdf(file)
+    const pages = await importPdfPages(pdf, center, mode)
     if (!pages.length) throw new Error('В PDF нет страниц')
     setImages((current) => [...current, ...pages])
     placeNewObjectsOnTop(pages.map((page) => page.id))

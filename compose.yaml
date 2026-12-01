@@ -20,10 +20,32 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-doska-local}
       SESSION_SECRET: ${SESSION_SECRET:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      GOTENBERG_URL: http://gotenberg:3000
     ports:
       - "127.0.0.1:8000:8000"
+    networks:
+      - default
+      - converter
     depends_on:
       postgres:
         condition: service_healthy
+      gotenberg:
+        condition: service_started
+  gotenberg:
+    image: gotenberg/gotenberg:9.11.0-libreoffice
+    environment:
+      API_DISABLE_DOWNLOAD_FROM: "true"
+      WEBHOOK_DISABLE: "true"
+      PDF_DISABLE_ROUTES: "true"
+      PDF_DISABLE_STAGES: "true"
+      API_BODY_LIMIT: 12MB
+      API_TIMEOUT: 70s
+      LIBREOFFICE_MAX_QUEUE_SIZE: "2"
+    networks:
+      - converter
+    mem_limit: 1g
+networks:
+  converter:
+    internal: true
 volumes:
   postgres_data:

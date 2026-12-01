@@ -2,6 +2,33 @@ import type { BoardImageItem, PdfFramePage } from './components/BoardImage/Board
 import { BOARD_HEIGHT, BOARD_WIDTH } from './gridHierarchy'
 
 export type DocumentImportMode = 'split' | 'frame'
+const OFFICE_EXTENSIONS = /\.(doc|docx|ppt|pptx)$/i
+
+export class OfficeConversionError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'OfficeConversionError'
+  }
+}
+
+export async function documentAsPdf(file: File): Promise<File> {
+  if (!OFFICE_EXTENSIONS.test(file.name)) return file
+  const form = new FormData()
+  form.append('file', file)
+  let response: Response
+  try {
+    response = await fetch('/api/documents/convert', { method: 'POST', body: form })
+  } catch {
+    throw new OfficeConversionError('Нет связи с сервисом конвертации. Попробуйте позже.')
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: unknown } | null
+    throw new OfficeConversionError(typeof body?.detail === 'string'
+      ? body.detail : 'Не удалось преобразовать документ. Проверьте файл и повторите попытку.')
+  }
+  const pdf = await response.blob()
+  return new File([pdf], file.name.replace(OFFICE_EXTENSIONS, '.pdf'), { type: 'application/pdf' })
+}
 export type PageSize = { width: number; height: number }
 export type Point = { x: number; y: number }
 export type PagePosition = { x: number; y: number; width: number; height: number; renderScale: number }

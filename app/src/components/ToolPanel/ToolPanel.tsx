@@ -6,7 +6,7 @@ import stickerIcon from './icons/sticker-outline.svg'
 import penIcon from '../../../../assets/pen.png'
 import tableIcon from '../../../../assets/table.png'
 import { TEXT_COLORS } from '../TextToolbar/TextToolbar'
-import type { DocumentImportMode } from '../../documentImport'
+import { OfficeConversionError, type DocumentImportMode } from '../../documentImport'
 import './ToolPanel.css'
 
 export type NavigationMode = 'cursor' | 'hand'
@@ -14,7 +14,7 @@ export type StickerStyle = { name: string; fill: string; border: string }
 export type DrawingStyle = { color: string; width: number; preset: number }
 export type TableSize = { rows: number; columns: number }
 export const STICKER_DRAG_TYPE = 'application/x-doska-sticker+json'
-const MAX_PDF_SIZE = 10 * 1024 * 1024
+const MAX_DOCUMENT_SIZE = 10 * 1024 * 1024
 type ActiveTool = 'drawing' | 'text' | 'sticker' | 'table' | null
 type OpenMenu = 'drawing' | 'stickers' | 'table' | 'pdf' | null
 type IconName = 'pencil' | 'text' | 'sticker' | 'table'
@@ -239,14 +239,14 @@ export default function ToolPanel({ onTextToolChange, onStickerToolChange, onDra
           </div>}
         </div>
         <input ref={pdfInputRef} className="tool-panel__file-input" type="file"
-          accept=".pdf,application/pdf"
-          aria-label="Выбрать PDF" onChange={(event) => {
+          accept=".pdf,.doc,.docx,.ppt,.pptx,application/pdf"
+          aria-label="Выбрать PDF, Word или PowerPoint" onChange={(event) => {
             const file = event.currentTarget.files?.[0]
             event.currentTarget.value = ''
             if (!file) return
             setPdfError(null)
-            if (file.size > MAX_PDF_SIZE) {
-              setPdfError({ message: 'PDF больше 10 МБ. Выберите файл меньшего размера.' })
+            if (file.size > MAX_DOCUMENT_SIZE) {
+              setPdfError({ message: 'Файл больше 10 МБ. Выберите файл меньшего размера.' })
               return
             }
             setPdfImporting(true)
@@ -260,8 +260,9 @@ export default function ToolPanel({ onTextToolChange, onStickerToolChange, onDra
             onTableToolChange(null)
             void onDocumentFile(file, pdfModeRef.current).catch((error) => {
               console.error('Не удалось добавить файл', error)
-              setPdfError({ message: error instanceof Error && error.name === 'DocumentPageLimitError'
-                ? error.message : 'Не удалось открыть PDF. Проверьте файл и повторите попытку.' })
+              setPdfError({ message: error instanceof OfficeConversionError
+                || error instanceof Error && error.name === 'DocumentPageLimitError'
+                ? error.message : 'Не удалось открыть файл. Проверьте его и повторите попытку.' })
             }).finally(() => setPdfImporting(false))
           }} />
       </div>

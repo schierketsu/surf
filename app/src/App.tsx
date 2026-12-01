@@ -7,7 +7,7 @@ import { createPublicFolder, deletePublicFolder, editPublicFolder, importLegacyP
 import { authLogin, authLogout, authMe, setProfileAuthenticated } from './demoProfile'
 import TemplateControl from './components/TemplateControl/TemplateControl'
 import { TEXT_COLORS } from './components/TextToolbar/TextToolbar'
-import menuIcon from '../../assets/dots_hor.svg'
+import menuIcon from '../../assets/free-icon-setting-2040504.png'
 import './HomeScreen.css'
 
 type BoardId = string
@@ -57,12 +57,23 @@ export default function App() {
   const legacyImportAttemptedRef = useRef(false)
   const folderRefreshSeqRef = useRef(0)
   const [folderDraft, setFolderDraft] = useState<{ id?: string; name: string; color: string; scope: BoardScope } | null>(null)
+  const [boardDraft, setBoardDraft] = useState<{ id: BoardId; name: string } | null>(null)
+  const [boardRenameSaving, setBoardRenameSaving] = useState(false)
+  const [boardRenameError, setBoardRenameError] = useState('')
+  const [newBoardName, setNewBoardName] = useState<string | null>(null)
+  const [newBoardScope, setNewBoardScope] = useState<BoardScope>('public')
+  const [boardCreateSaving, setBoardCreateSaving] = useState(false)
+  const [boardCreateError, setBoardCreateError] = useState('')
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null)
   const [folderMenuOpensLeft, setFolderMenuOpensLeft] = useState(false)
   const saveBoardRef = useRef<(() => Promise<string>) | null>(null)
   const boardMenuRef = useRef<HTMLDivElement>(null)
   const folderMenuRef = useRef<HTMLDivElement>(null)
   const folderNameRef = useRef<HTMLInputElement>(null)
+  const boardNameRef = useRef<HTMLInputElement>(null)
+  const boardRenameDialogRef = useRef<HTMLDialogElement>(null)
+  const newBoardNameRef = useRef<HTMLInputElement>(null)
+  const boardCreateDialogRef = useRef<HTMLDialogElement>(null)
   const folderEditorRef = useRef<HTMLDivElement>(null)
   const addFolderRef = useRef<HTMLButtonElement>(null)
   const isEditingFolder = folderDraft !== null
@@ -173,6 +184,29 @@ export default function App() {
   }, [isEditingFolder, isCreatingFolder, folderDraft?.id])
 
   useEffect(() => {
+    const dialog = boardRenameDialogRef.current
+    if (!dialog) return
+    if (!boardDraft) {
+      if (dialog.open) dialog.close()
+      return
+    }
+    if (!dialog.open) dialog.showModal()
+    boardNameRef.current?.focus()
+    boardNameRef.current?.select()
+  }, [boardDraft?.id])
+
+  useEffect(() => {
+    const dialog = boardCreateDialogRef.current
+    if (!dialog) return
+    if (newBoardName === null) {
+      if (dialog.open) dialog.close()
+      return
+    }
+    if (!dialog.open) dialog.showModal()
+    newBoardNameRef.current?.focus()
+  }, [newBoardName === null])
+
+  useEffect(() => {
     if (!isCreatingFolder) return
     const cancelOutside = (event: PointerEvent) => {
       if (!(event.target instanceof Node)) return
@@ -248,6 +282,7 @@ export default function App() {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
     setOpenBoardMenuId(null)
+    setBoardDraft(null)
     window.history.pushState(null, '', boardPath(id))
     setPage(id)
   }
@@ -263,42 +298,81 @@ export default function App() {
   }
 
   const addBoard = async () => {
-    const name = window.prompt('Название новой доски', 'Доска')?.trim()
-    if (!name) return
-    if ([...name].length > MAX_BOARD_NAME_LENGTH) {
-      setBoardError('Название доски — не больше 10 символов')
+    if (newBoardName === null || boardCreateSaving) return
+    const name = newBoardName.trim()
+    if (!name) {
+      setBoardCreateError('Введите название доски')
+      newBoardNameRef.current?.focus()
       return
     }
+    if ([...name].length > MAX_BOARD_NAME_LENGTH) {
+      setBoardCreateError('Название доски — не больше 10 символов')
+      return
+    }
+    setBoardCreateSaving(true)
     try {
-      const created = await createBoard(name, activeScope,
-        activeScope === 'public' ? selectedFolderId ?? undefined : undefined)
-      if (selectedFolderId) {
-        if (activeScope === 'mine') setFolderState((current) => ({ ...current,
-          boardFolders: { ...current.boardFolders, [created.id]: [selectedFolderId] } }))
-        else await refreshPublicFolders()
-      }
+      const targetFolderId = newBoardScope === activeScope ? selectedFolderId : null
+      const created = await createBoard(name, newBoardScope,
+        newBoardScope === 'public' ? targetFolderId ?? undefined : undefined)
       setBoards((current) => [...current, created])
+      setNewBoardName(null)
+      setActiveScope(newBoardScope)
+      setSelectedFolderId(targetFolderId)
+      setBoardCreateError('')
       setSearchQuery('')
       setDashboardPage(1)
       setBoardError('')
-    }
-    catch { setBoardError('Не удалось создать доску') }
+      if (targetFolderId) {
+        if (newBoardScope === 'mine') setFolderState((current) => ({ ...current,
+          boardFolders: { ...current.boardFolders, [created.id]: [targetFolderId] } }))
+        else void refreshPublicFolders().catch(() => setBoardError('Доска создана, но не удалось обновить папки'))
+      }
+    } catch { setBoardCreateError('Не удалось создать доску') }
+    finally { setBoardCreateSaving(false) }
   }
-  const editBoardName = async (board: BoardSummary) => {
-    const name = window.prompt('Название доски', board.name)?.trim()
-    if (!name || name === board.name) return
-    if ([...name].length > MAX_BOARD_NAME_LENGTH) {
-      setBoardError('Название доски — не больше 10 символов')
+  const cancelBoardCreate = () => {
+    if (boardCreateSaving) return
+    setNewBoardName(null)
+    setBoardCreateError('')
+  }
+  const saveBoardName = async () => {
+    if (!boardDraft || boardRenameSaving) return
+    const { id } = boardDraft
+    const name = boardDraft.name.trim()
+    if (!name) {
+      setBoardRenameError('Введите название доски')
+      boardNameRef.current?.focus()
       return
     }
-    try { const changed = await renameBoard(board.id, name); setBoards((current) => current.map((item) => item.id === board.id ? changed : item)); setOpenBoardMenuId(null) }
-    catch { setBoardError('Не удалось переименовать доску') }
+    if ([...name].length > MAX_BOARD_NAME_LENGTH) {
+      setBoardRenameError('Название доски — не больше 10 символов')
+      return
+    }
+    if (boards.find((board) => board.id === id)?.name === name) {
+      setBoardDraft(null)
+      setBoardRenameError('')
+      return
+    }
+    setBoardRenameSaving(true)
+    try {
+      const changed = await renameBoard(id, name)
+      setBoards((current) => current.map((item) => item.id === id ? changed : item))
+      setBoardDraft((current) => current?.id === id ? null : current)
+      setBoardRenameError('')
+    } catch { setBoardRenameError('Не удалось переименовать доску') }
+    finally { setBoardRenameSaving(false) }
+  }
+  const cancelBoardRename = () => {
+    if (boardRenameSaving) return
+    setBoardDraft(null)
+    setBoardRenameError('')
   }
   const removeBoard = async (board: BoardSummary) => {
-    if (!window.confirm(`Удалить доску «${board.name}» для всех участников?`)) return
+    if (!authenticated) return
     try {
       await deleteBoard(board.id)
       setBoards((current) => current.filter((item) => item.id !== board.id))
+      setBoardDraft((current) => current?.id === board.id ? null : current)
       setFolderState((current) => ({ ...current, boardFolders: Object.fromEntries(Object.entries(current.boardFolders).filter(([id]) => id !== board.id)) }))
       setOpenBoardMenuId(null)
     } catch { setBoardError('Не удалось удалить доску') }
@@ -307,6 +381,7 @@ export default function App() {
   const changeDashboardPage = (nextPage: number) => {
     if (nextPage < 1 || nextPage > dashboardPageCount) return
     setOpenBoardMenuId(null)
+    setBoardDraft(null)
     setDashboardPage(nextPage)
     window.requestAnimationFrame(() => window.scrollTo(0, 0))
   }
@@ -315,6 +390,7 @@ export default function App() {
     setActiveScope(scope)
     setSelectedFolderId(null)
     setFolderDraft(null)
+    setBoardDraft(null)
     setOpenBoardMenuId(null)
     setOpenFolderMenuId(null)
     setDashboardPage(1)
@@ -477,6 +553,7 @@ export default function App() {
                 aria-controls={openFolderMenuId === folder.id ? `folder-menu-${folder.id}` : undefined}
                 onClick={() => {
                   setOpenBoardMenuId(null)
+                  setBoardDraft(null)
                   setFolderMenuColorsOpen(false)
                   if (activeScope === scope && selectedFolderId === folder.id) {
                     setOpenFolderMenuId((current) => current === folder.id ? null : folder.id)
@@ -543,12 +620,12 @@ export default function App() {
     <section className="home-screen__content" aria-label="Список досок">
       <div className="home-screen__header">
         <input className="home-screen__search" type="search" aria-label="Поиск досок" placeholder="Поиск досок"
-          value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setDashboardPage(1) }} />
+          value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setBoardDraft(null); setDashboardPage(1) }} />
       </div>
       <div className="home-screen__actions">
         <button className="home-screen__create" type="button" disabled={!authenticated}
           title={!authenticated ? 'Для создания доски войдите как Саламон М.' : undefined}
-          onClick={() => { void addBoard() }}>Новая доска</button>
+          onClick={() => { setBoardCreateError(''); setNewBoardScope(activeScope); setNewBoardName('') }}>Новая доска</button>
         <div className="home-screen__sort-controls" aria-label="Фильтры досок">
           <button className="home-screen__filter" type="button" disabled>Дата создания</button>
           <button className="home-screen__filter" type="button" disabled>
@@ -602,15 +679,67 @@ export default function App() {
                 </div>
               </div>
               <button className="home-screen__card-menu-item home-screen__card-menu-item--active" type="button"
-                onClick={() => { void editBoardName(board) }}>Переименовать</button>
-              <button className="home-screen__card-menu-item home-screen__card-menu-item--active" type="button"
-                onClick={() => { void removeBoard(board) }}>Удалить</button>
+                onClick={() => {
+                  setOpenBoardMenuId(null)
+                  setBoardRenameError('')
+                  setBoardDraft({ id: board.id, name: board.name })
+                }}>Переименовать</button>
+              {authenticated && <button className="home-screen__card-menu-item home-screen__card-menu-item--active" type="button"
+                onClick={() => { void removeBoard(board) }}>Удалить</button>}
             </div>}
           </div>
           <span className="home-screen__name">{board.name}</span>
           <span className="home-screen__created">Дата создания: {new Date(board.createdAt).toLocaleDateString('ru-RU')}</span>
         </div>)}
       </div>
+      <dialog ref={boardCreateDialogRef} className="home-screen__board-dialog"
+        aria-label="Создание доски"
+        onCancel={(event) => { event.preventDefault(); cancelBoardCreate() }}>
+        <form onSubmit={(event) => { event.preventDefault(); void addBoard() }}>
+          <input ref={newBoardNameRef} value={newBoardName ?? ''}
+            aria-label={boardCreateError ? `Название новой доски. ${boardCreateError}` : 'Название новой доски'}
+            title={boardCreateError || undefined} placeholder="Введите название доски"
+            maxLength={MAX_BOARD_NAME_LENGTH} disabled={boardCreateSaving}
+            aria-invalid={Boolean(boardCreateError)}
+            onChange={(event) => { setBoardCreateError(''); setNewBoardName(event.target.value) }} />
+          <div className="home-screen__publicity-row">
+            <span id="board-publicity-label">Публичность</span>
+            <button className="home-screen__publicity-switch" type="button" role="switch"
+              aria-labelledby="board-publicity-label" aria-checked={newBoardScope === 'public'}
+              data-checked={newBoardScope === 'public'} disabled={boardCreateSaving}
+              onClick={() => setNewBoardScope((current) => current === 'public' ? 'mine' : 'public')}>
+              <span className="home-screen__publicity-thumb" />
+            </button>
+          </div>
+          <div className="home-screen__dialog-actions">
+            <button type="button" disabled={boardCreateSaving} onClick={cancelBoardCreate}>Отмена</button>
+            <button type="submit" className="home-screen__dialog-submit" disabled={boardCreateSaving}>
+              {boardCreateSaving ? 'Создаю…' : 'Создать'}
+            </button>
+          </div>
+        </form>
+      </dialog>
+      <dialog ref={boardRenameDialogRef} className="home-screen__board-dialog"
+        aria-label="Переименование доски"
+        onCancel={(event) => { event.preventDefault(); cancelBoardRename() }}>
+        <form onSubmit={(event) => { event.preventDefault(); void saveBoardName() }}>
+          <input id="board-rename-input" ref={boardNameRef} value={boardDraft?.name ?? ''}
+            aria-label={boardRenameError ? `Название доски. ${boardRenameError}` : 'Название доски'}
+            title={boardRenameError || undefined} placeholder="Введите название доски"
+            maxLength={MAX_BOARD_NAME_LENGTH} disabled={boardRenameSaving}
+            aria-invalid={Boolean(boardRenameError)}
+            onChange={(event) => {
+              setBoardRenameError('')
+              setBoardDraft((current) => current && { ...current, name: event.target.value })
+            }} />
+          <div className="home-screen__dialog-actions">
+            <button type="button" disabled={boardRenameSaving} onClick={cancelBoardRename}>Отмена</button>
+            <button type="submit" className="home-screen__dialog-submit" disabled={boardRenameSaving}>
+              {boardRenameSaving ? 'Сохраняю…' : 'Сохранить'}
+            </button>
+          </div>
+        </form>
+      </dialog>
       {!selectedFolderId && dashboardPageCount > 1 && <nav className="home-screen__pagination" aria-label="Страницы досок">
         <button type="button" className="home-screen__pagination-arrow" aria-label="Предыдущая страница"
           disabled={dashboardPage === 1} onClick={() => changeDashboardPage(dashboardPage - 1)}>
@@ -638,7 +767,8 @@ export default function App() {
   return (
     <div className="app-shell">
       <BoardCanvas key={page} boardId={page} saveRef={saveBoardRef} />
-      <TemplateControl name={boards.find((board) => board.id === page)?.name ?? ''} onReturn={returnToDashboard} />
+      <TemplateControl name={boards.find((board) => board.id === page)?.name ?? ''} boardId={page}
+        onReturn={returnToDashboard} />
     </div>
   )
 }

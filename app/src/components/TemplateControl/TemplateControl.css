@@ -58,7 +58,8 @@
   position: absolute;
   top: calc(100% + 8px);
   left: 0;
-  min-width: 160px;
+  min-width: 220px;
+  width: max-content;
   padding: 6px;
   border-radius: 12px;
   background: var(--control-background);
@@ -74,6 +75,7 @@
   background: transparent;
   color: var(--control-text);
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
 

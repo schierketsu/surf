@@ -10,13 +10,15 @@ import secrets
 import re
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from uuid import uuid4
 from urllib.parse import quote
 
 import asyncpg
 import bleach
+import httpx
 from bleach.css_sanitizer import CSSSanitizer
-from fastapi import FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Header, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 DATABASE_URL = os.getenv("DATABASE_URL") or (
@@ -29,6 +31,15 @@ SESSION_SECRET = os.getenv("SESSION_SECRET") or secrets.token_urlsafe(32)
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
 SESSION_COOKIE = "surf_session"
 SESSION_LIFETIME = 7 * 24 * 60 * 60
+GOTENBERG_URL = os.getenv("GOTENBERG_URL", "http://gotenberg:3000").rstrip("/")
+MAX_OFFICE_BYTES = 10 * 1024 * 1024
+MAX_CONVERTED_PDF_BYTES = 32 * 1024 * 1024
+OFFICE_TYPES = {
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
 # Same ten accent colors as TEXT_COLORS in the drawing palette. Dark and white are excluded.
 PARTICIPANT_COLORS = (
     "#0057FF", "#00C853", "#7C3AED", "#FFC400", "#FF3366",
@@ -102,7 +113,7 @@ def is_admin(cookie: str | None):
 
 def require_admin(request: Request):
     if not is_admin(request.cookies.get(SESSION_COOKIE)):
-        raise HTTPException(403, "Sign in to create a board")
+        raise HTTPException(403, "Administrator access required")
 
 
 def board_visible(row, admin: bool):
@@ -219,6 +230,48 @@ async def health():
     async with app.state.pool.acquire() as connection:
         await connection.fetchval("SELECT 1")
     return {"ok": True}
+
+
+@app.post("/api/documents/convert")
+async def convert_office_document(file: UploadFile = File(...)):
+    filename = Path((file.filename or "").replace("\\", "/")).name
+    extension = Path(filename).suffix.lower()
+    if extension not in OFFICE_TYPES:
+        raise HTTPException(422, "Поддерживаются только файлы Word (.doc, .docx) и PowerPoint (.ppt, .pptx)")
+    content = await file.read(MAX_OFFICE_BYTES + 1)
+    await file.close()
+    if len(content) > MAX_OFFICE_BYTES:
+        raise HTTPException(413, "Файл больше 10 МБ")
+    if not content:
+        raise HTTPException(422, "Файл пуст")
+    if extension in (".docx", ".pptx") and not content.startswith(b"PK"):
+        raise HTTPException(422, "Некорректный файл Office")
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(65, connect=5)) as client:
+            async with client.stream("POST", f"{GOTENBERG_URL}/forms/libreoffice/convert",
+                                     files={"files": (filename, content, OFFICE_TYPES[extension])}) as result:
+                if result.status_code != 200:
+                    if result.status_code in (400, 422):
+                        raise HTTPException(422, "Не удалось преобразовать документ. Проверьте файл")
+                    if result.status_code == 413:
+                        raise HTTPException(413, "Файл слишком большой для конвертации")
+                    raise HTTPException(502, "Сервис конвертации временно недоступен")
+                chunks = []
+                size = 0
+                async for chunk in result.aiter_bytes():
+                    size += len(chunk)
+                    if size > MAX_CONVERTED_PDF_BYTES:
+                        raise HTTPException(413, "Полученный PDF больше 32 МБ")
+                    chunks.append(chunk)
+    except httpx.TimeoutException as error:
+        raise HTTPException(504, "Превышено время конвертации документа") from error
+    except httpx.RequestError as error:
+        raise HTTPException(502, "Сервис конвертации временно недоступен") from error
+    pdf = b"".join(chunks)
+    if not pdf.startswith(b"%PDF-"):
+        raise HTTPException(502, "Сервис конвертации вернул некорректный PDF")
+    return Response(content=pdf, media_type="application/pdf")
 
 
 @app.get("/api/auth/me")
@@ -461,9 +514,9 @@ async def rename_board(board_id: str, body: BoardRename, request: Request):
 
 @app.delete("/api/boards/{board_id}", status_code=204)
 async def delete_board(board_id: str, request: Request):
+    require_admin(request)
     async with app.state.pool.acquire() as connection:
-        deleted = await connection.fetchval("DELETE FROM boards WHERE id = $1 AND (owner_id IS NULL OR $2) RETURNING id",
-                                            board_id, is_admin(request.cookies.get(SESSION_COOKIE)))
+        deleted = await connection.fetchval("DELETE FROM boards WHERE id = $1 RETURNING id", board_id)
     if deleted is None:
         raise HTTPException(404, "Board not found")
     async def remove_folder_assignments(state, connection):
