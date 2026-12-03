@@ -4,10 +4,55 @@ import asyncio
 from fastapi import HTTPException
 
 from app import (BoardPatch, PARTICIPANT_COLORS, app, apply_patch, check_patch_locks,
-                 empty_content, participant_color, set_selection)
+                 empty_content, participant_color, set_selection, stamp_object_meta)
 
 
 class PatchTests(unittest.TestCase):
+    def test_object_history_keeps_creator_and_updates_editor(self):
+        content = empty_content()
+        created = BoardPatch(changes={"texts": [{"id": "a", "html": "first"}]},
+                             objectMeta={"a": {"createdBy": "forged"}})
+        stamp_object_meta(content, created, "Гость 12345678", "2026-12-03T10:00:00+00:00")
+        content = apply_patch(content, created)
+        edited = BoardPatch(changes={"texts": [{"id": "a", "html": "second"}]})
+        stamp_object_meta(content, edited, "Саламон М.", "2026-12-03T11:00:00+00:00")
+        result = apply_patch(content, edited)["objectMeta"]["a"]
+        self.assertEqual(result["createdBy"], "Гость 12345678")
+        self.assertEqual(result["createdAt"], "2026-12-03T10:00:00+00:00")
+        self.assertEqual(result["updatedBy"], "Саламон М.")
+        self.assertEqual(result["updatedAt"], "2026-12-03T11:00:00+00:00")
+
+    def test_old_object_does_not_get_invented_creation_history(self):
+        content = empty_content()
+        content["texts"] = [{"id": "old", "html": "old"}]
+        patch = BoardPatch(changes={"texts": [{"id": "old", "html": "new"}]})
+        stamp_object_meta(content, patch, "Саламон М.", "2026-12-03T11:00:00+00:00")
+        self.assertEqual(patch.objectMeta["old"]["createdBy"], "Неизвестно")
+        self.assertEqual(patch.objectMeta["old"]["createdAt"], "")
+
+    def test_deletion_removes_object_history(self):
+        content = empty_content()
+        content["texts"] = [{"id": "a"}]
+        content["objectMeta"] = {"a": {"createdBy": "author"}}
+        patch = BoardPatch(removed={"texts": ["a"]})
+        stamp_object_meta(content, patch, "editor", "now")
+        self.assertNotIn("a", apply_patch(content, patch)["objectMeta"])
+
+    def test_frame_pages_have_individual_history(self):
+        content = empty_content()
+        created = BoardPatch(changes={"images": [{"id": "frame", "framePages": [{"id": "page-1"}]}]})
+        stamp_object_meta(content, created, "Гость 12345678", "first")
+        content = apply_patch(content, created)
+        self.assertEqual(content["objectMeta"]["page-1"]["createdBy"], "Гость 12345678")
+        edited = BoardPatch(changes={"images": [{"id": "frame", "framePages": [{"id": "page-1"}, {"id": "page-2"}]}]})
+        stamp_object_meta(content, edited, "Саламон М.", "second")
+        content = apply_patch(content, edited)
+        self.assertEqual(content["objectMeta"]["page-1"]["createdAt"], "first")
+        self.assertEqual(content["objectMeta"]["page-2"]["createdAt"], "second")
+        deleted = BoardPatch(removed={"images": ["frame"]})
+        stamp_object_meta(content, deleted, "Саламон М.", "third")
+        self.assertEqual(apply_patch(content, deleted)["objectMeta"], {})
+
     def test_changes_to_different_objects_merge(self):
         content = empty_content()
         first = BoardPatch(changes={"texts": [{"id": "a", "html": "first"}]})

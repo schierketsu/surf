@@ -35,12 +35,12 @@ const RemoteCursors = forwardRef<RemoteCursorsHandle, { participants: Participan
     }), [])
 
     useEffect(() => {
-      const ids = new Set(participants.map((participant) => participant.id))
+      const ids = new Set(participants.filter((participant) => participant.online).map((participant) => participant.id))
       setCursors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => ids.has(id))))
     }, [participants])
 
     if (!view) return null
-    return <>{participants.filter((participant) => participant.id !== selfId).map((participant) => {
+    return <>{participants.filter((participant) => participant.online && participant.id !== selfId).map((participant) => {
       const point = cursors[participant.id]
       if (!point) return null
       return <div key={participant.id} className="board-remote-cursor"

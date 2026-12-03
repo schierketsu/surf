@@ -79,6 +79,36 @@ export default function ToolPanel({ onTextToolChange, onStickerToolChange, onDra
   const [tablePreview, setTablePreview] = useState<TableSize>({ rows: 1, columns: 1 })
   const [pdfImporting, setPdfImporting] = useState(false)
   const [pdfError, setPdfError] = useState<{ message: string } | null>(null)
+  const toggleNavigationModeRef = useRef<() => void>(() => {})
+
+  const toggleNavigationMode = () => {
+    const next = activeTool === 'drawing' ? 'cursor'
+      : navigationMode === 'cursor' ? 'hand' : 'cursor'
+    setNavigationMode(next)
+    onNavigationModeChange(next)
+    setOpenMenu(null)
+    setEditingDrawingPreset(null)
+    setActiveTool(null)
+    onTextToolChange(false)
+    onStickerToolChange(null)
+    onDrawingToolChange(null)
+    onTableToolChange(null)
+  }
+  toggleNavigationModeRef.current = toggleNavigationMode
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'KeyV' || event.repeat || event.defaultPrevented
+        || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+      const target = event.target
+      if (target instanceof HTMLElement && (target.isContentEditable
+        || target.closest('input, textarea, select, [contenteditable="true"]'))) return
+      event.preventDefault()
+      toggleNavigationModeRef.current()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   useEffect(() => {
     if (!pdfError) return
@@ -124,22 +154,10 @@ export default function ToolPanel({ onTextToolChange, onStickerToolChange, onDra
         role="switch"
         aria-checked={navigationMode === 'hand'}
         aria-label="Режим ладони"
-        title={activeTool === 'drawing' ? 'Выйти из рисования и включить курсор'
-          : navigationMode === 'cursor' ? 'Включить ладонь' : 'Включить курсор'}
+        title={activeTool === 'drawing' ? 'Выйти из рисования и включить курсор (V)'
+          : navigationMode === 'cursor' ? 'Включить ладонь (V)' : 'Включить курсор (V)'}
         data-mode={activeTool === 'drawing' ? 'drawing' : navigationMode}
-        onClick={() => {
-          const next = activeTool === 'drawing' ? 'cursor'
-            : navigationMode === 'cursor' ? 'hand' : 'cursor'
-          setNavigationMode(next)
-          onNavigationModeChange(next)
-          setOpenMenu(null)
-          setEditingDrawingPreset(null)
-          setActiveTool(null)
-          onTextToolChange(false)
-          onStickerToolChange(null)
-          onDrawingToolChange(null)
-          onTableToolChange(null)
-        }}
+        onClick={toggleNavigationMode}
       >
         <span className="tool-panel__navigation-slot">
           <img className="tool-panel__navigation-icon tool-panel__navigation-icon--cursor" src={cursorIcon} alt="" aria-hidden="true" />

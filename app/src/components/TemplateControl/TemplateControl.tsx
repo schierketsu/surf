@@ -5,7 +5,14 @@ import './TemplateControl.css'
 export default function TemplateControl({ name, boardId, onReturn }: { name: string; boardId: string; onReturn: () => void }) {
   const [open, setOpen] = useState(false)
   const [copyFailed, setCopyFailed] = useState(false)
+  const [showShortcutHint, setShowShortcutHint] = useState(true)
   const rootRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    setShowShortcutHint(true)
+    const timer = window.setTimeout(() => setShowShortcutHint(false), 10_000)
+    return () => window.clearTimeout(timer)
+  }, [boardId])
 
   const copyLink = async () => {
     try {
@@ -40,6 +47,7 @@ export default function TemplateControl({ name, boardId, onReturn }: { name: str
         <img src={menuIcon} alt="" aria-hidden="true" />
       </button>
       <span className="template-control__label">{name}</span>
+      {showShortcutHint && <span className="template-control__shortcut-hint">переключение режимов V</span>}
       {open && <div id="template-control-menu" className="template-control__menu" role="menu">
         <button className="template-control__menu-item" type="button" role="menuitem"
           onClick={() => { setOpen(false); onReturn() }}>Вернуться</button>

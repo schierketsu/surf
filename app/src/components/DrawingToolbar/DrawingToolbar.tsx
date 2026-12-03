@@ -14,9 +14,10 @@ type Props = {
   onCopy: () => void
   onLayer: (action: LayerAction) => void
   onDelete: () => void
+  onInfo: () => void
 }
 
-export default function DrawingToolbar({ color, width, centerX, top, onColor, onWidth, onCopy, onLayer, onDelete }: Props) {
+export default function DrawingToolbar({ color, width, centerX, top, onColor, onWidth, onCopy, onLayer, onDelete, onInfo }: Props) {
   const rootRef = useRef<HTMLDivElement>(null)
   const [toolbarWidth, setToolbarWidth] = useState(0)
   const [menu, setMenu] = useState<'color' | 'more' | null>(null)
@@ -81,6 +82,7 @@ export default function DrawingToolbar({ color, width, centerX, top, onColor, on
             <span>Копировать</span><span className="text-toolbar__shortcut">Ctrl+C</span>
           </button>
           <LayerMenuItems onAction={(action) => { onLayer(action); setMenu(null) }} />
+          <button className="text-toolbar__menu-item" type="button" onClick={() => { setMenu(null); onInfo() }}><span>Сведения</span></button>
           <button className="text-toolbar__menu-item" type="button" onClick={() => { setMenu(null); onDelete() }}>
             <span>Удалить</span><span className="text-toolbar__shortcut">Delete</span>
           </button>

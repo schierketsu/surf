@@ -1,7 +1,6 @@
 import { useRef, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { BOARD_HEIGHT, BOARD_WIDTH } from '../../gridHierarchy'
 import HandleDot from '../HandleDot'
-import dotsIcon from '../../../../assets/dots.png'
 import './BoardImage.css'
 
 export type PdfFramePage = { id: string; x: number; y: number; width: number; height: number; src: string }
@@ -36,12 +35,13 @@ export default function BoardImage({ item, selected, selectedPageIds, groupSelec
     right: Math.max(...selectedPages.map((page) => page.x + page.width)),
     bottom: Math.max(...selectedPages.map((page) => page.y + page.height)),
   } : null
-  const moveSize = 32 / scale
-  const moveClearance = moveSize + 8
-  const moveSide = item.y >= moveClearance && BOARD_WIDTH - item.x >= moveSize ? 'top'
-    : BOARD_WIDTH - item.x - item.width >= moveClearance && BOARD_HEIGHT - item.y >= moveSize ? 'right'
-      : item.x >= moveClearance && BOARD_HEIGHT - item.y >= moveSize ? 'left'
-        : BOARD_HEIGHT - item.y - item.height >= moveClearance && BOARD_WIDTH - item.x >= moveSize
+  const frameName = item.name?.replace(/\.[^.]+$/, '') || 'Документ'
+  const moveWidth = Math.min(320, Math.max(32, frameName.length * 8 + 24)) / scale
+  const moveHeight = 32 / scale
+  const moveSide = item.y >= moveHeight + 8 && BOARD_WIDTH - item.x >= moveWidth ? 'top'
+    : BOARD_WIDTH - item.x - item.width >= moveWidth + 8 && BOARD_HEIGHT - item.y >= moveHeight ? 'right'
+      : item.x >= moveWidth + 8 && BOARD_HEIGHT - item.y >= moveHeight ? 'left'
+        : BOARD_HEIGHT - item.y - item.height >= moveHeight + 8 && BOARD_WIDTH - item.x >= moveWidth
           ? 'bottom' : 'inside'
   const startGesture = (event: ReactPointerEvent<HTMLButtonElement>, options: Pick<Gesture, 'corner' | 'pageIndex' | 'pageCorner' | 'frameMove'> = {}) => {
     if (event.button !== 0) return
@@ -160,16 +160,16 @@ export default function BoardImage({ item, selected, selectedPageIds, groupSelec
   }
   const endGesture = () => { gesture.current = null }
 
-  return <div className={`board-image${item.frame ? ' board-image--frame' : ''}${selected ? ' board-image--selected' : ''}`}
+  return <div className={`board-image${item.frame ? ' board-image--frame' : ''}${selected ? ' board-image--selected' : ''}${interactive ? ' board-image--interactive' : ''}`}
     data-board-object-kind="image" data-board-object-id={item.id}
     style={{ left: item.x, top: item.y, width: item.width, height: item.height, zIndex: layer,
       '--handle-inverse-scale': 1 / scale,
       '--handle-screen-size': `${Math.max(6, Math.min(18, 6 * scale))}px` } as CSSProperties}>
     {!item.framePages && <img className="board-image__content" src={item.src}
       alt={item.name ?? 'Изображение на доске'} draggable={false} />}
-    {interactive && <button type="button" className="board-image__body"
-      aria-label={item.frame ? `Переместить фрейм ${item.name ?? ''}` : `Переместить ${item.name ?? 'изображение'}`}
-      onPointerDown={(event) => startGesture(event, item.frame ? { frameMove: true } : {})} onPointerMove={moveGesture}
+    {interactive && !item.frame && <button type="button" className="board-image__body"
+      aria-label={`Переместить ${item.name ?? 'изображение'}`}
+      onPointerDown={(event) => startGesture(event)} onPointerMove={moveGesture}
       onPointerUp={endGesture} onPointerCancel={endGesture} />}
     {item.framePages?.map((page, index) => <button key={page.id} type="button"
       className={`board-image__page${selectedPageIds.includes(page.id) ? ' board-image__page--selected' : ''}`}
@@ -212,13 +212,13 @@ export default function BoardImage({ item, selected, selectedPageIds, groupSelec
           <HandleDot kind="resize" />
         </button>)}
       </div>)}
-    {item.frame && selected && !groupSelected && interactive && <button type="button"
+    {item.frame && interactive && <button type="button"
       className={`board-image__move board-image__move--${moveSide}`}
-      aria-label={`Переместить фрейм ${item.name ?? ''}`} title="Переместить фрейм"
+      aria-label={`Переместить фрейм ${frameName}`} title={`Переместить фрейм ${frameName}`}
       style={{ '--table-control-scale': 1 / scale } as CSSProperties}
       onPointerDown={(event) => startGesture(event, { frameMove: true })} onPointerMove={moveGesture}
       onPointerUp={endGesture} onPointerCancel={endGesture}>
-      <img src={dotsIcon} alt="" aria-hidden="true" />
+      <span className="board-image__move-label">{frameName}</span>
     </button>}
     {selected && !selectedPageIds.length && !groupSelected && interactive && CORNERS.map((corner) => <button key={corner} type="button"
       className={`text-box__handle text-box__handle--${corner}`} aria-label={`Масштабировать изображение: ${corner}`}

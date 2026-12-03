@@ -26,9 +26,10 @@ type Props = {
   onCopy: () => void
   onLayer: (action: LayerAction) => void
   onDelete: () => void
+  onInfo: () => void
 }
 
-export default function StickerToolbar({ item, centerX, top, onChange, onFormat, onCopy, onLayer, onDelete }: Props) {
+export default function StickerToolbar({ item, centerX, top, onChange, onFormat, onCopy, onLayer, onDelete, onInfo }: Props) {
   const toolbarRef = useRef<HTMLDivElement>(null)
   const [toolbarWidth, setToolbarWidth] = useState(0)
   const [menu, setMenu] = useState<Menu>(null)
@@ -113,6 +114,7 @@ export default function StickerToolbar({ item, centerX, top, onChange, onFormat,
         {menu === 'more' && <div className="text-toolbar__popover text-toolbar__popover--more" role="group" aria-label="Дополнительные действия">
           <button className="text-toolbar__menu-item" type="button" onClick={() => { onCopy(); setMenu(null) }}><span>Копировать</span><span className="text-toolbar__shortcut">Ctrl+C</span></button>
           <LayerMenuItems onAction={(action) => { onLayer(action); setMenu(null) }} />
+          <button className="text-toolbar__menu-item" type="button" onClick={() => { setMenu(null); onInfo() }}><span>Сведения</span></button>
           <button className="text-toolbar__menu-item" type="button" onClick={() => { onDelete(); setMenu(null) }}><span>Удалить</span><span className="text-toolbar__shortcut">Del</span></button>
         </div>}
       </div>

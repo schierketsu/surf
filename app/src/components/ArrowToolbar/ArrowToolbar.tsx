@@ -12,7 +12,7 @@ type Props = { color: string; shape: ArrowShape; dash: ArrowDash; tailEnd: Arrow
   left: number; top: number; onColor: (color: string) => void; onShape: (shape: ArrowShape) => void;
   onDash: (dash: ArrowDash) => void; onTailEnd: (end: ArrowEnd) => void;
   onHeadEnd: (end: ArrowEnd) => void; onSwapEnds: () => void;
-  onLayer: (action: LayerAction) => void; onDelete: () => void }
+  onLayer: (action: LayerAction) => void; onDelete: () => void; onInfo: () => void }
 
 const shapes: { value: ArrowShape; label: string; path: string }[] = [
   { value: 'straight', label: 'Прямая', path: 'M 5 22 L 35 12' },
@@ -41,7 +41,7 @@ function EndIcon({ end, position }: { end: ArrowEnd; position: 'tail' | 'head' }
 }
 
 export default function ArrowToolbar({ color, shape, dash, tailEnd, headEnd, left, top, onColor, onShape,
-  onDash, onTailEnd, onHeadEnd, onSwapEnds, onLayer, onDelete }: Props) {
+  onDash, onTailEnd, onHeadEnd, onSwapEnds, onLayer, onDelete, onInfo }: Props) {
   const [menu, setMenu] = useState<'tail' | 'head' | 'color' | 'style' | 'more' | null>(null)
   const toggleMenu = (next: typeof menu) => setMenu((current) => current === next ? null : next)
   return <div className="arrow-toolbar"
@@ -114,6 +114,7 @@ export default function ArrowToolbar({ color, shape, dash, tailEnd, headEnd, lef
       </button>
       {menu === 'more' && <div className="text-toolbar__popover text-toolbar__popover--more" role="group" aria-label="Дополнительные действия">
         <LayerMenuItems onAction={(action) => { onLayer(action); setMenu(null) }} />
+        <button className="text-toolbar__menu-item" type="button" onClick={() => { setMenu(null); onInfo() }}><span>Сведения</span></button>
         <button className="text-toolbar__menu-item" type="button" onClick={onDelete}>
           <span>Удалить</span><span className="text-toolbar__shortcut">Delete</span>
         </button>

@@ -15,14 +15,15 @@ import Sticker, { type StickerItem } from './components/Sticker/Sticker'
 import StickerToolbar from './components/StickerToolbar/StickerToolbar'
 import Drawing, { drawingPath, type DrawingItem } from './components/Drawing/Drawing'
 import DrawingToolbar from './components/DrawingToolbar/DrawingToolbar'
+import ImageToolbar from './components/ImageToolbar/ImageToolbar'
 import BoardImage, { type BoardImageItem, type PdfFramePage } from './components/BoardImage/BoardImage'
 import { documentAsPdf, type DocumentImportMode } from './documentImport'
 import type { LayerAction } from './components/LayerMenuItems'
 import { ApiError, applyBoardPatch, boardSocket, diffBoard, loadBoard, sendBoardPatch,
-  type BoardPatch, type Participant, type SavedBoard } from './boardStorage'
+  updateBoardProfile, type BoardPatch, type Participant, type SavedBoard } from './boardStorage'
 import { renderBoardPreview } from './boardPreview'
 import { boardObjectIds, normalizeLayerOrder } from './boardLayers'
-import { AUTH_CHANGED_EVENT, profileName } from './demoProfile'
+import { AUTH_CHANGED_EVENT } from './demoProfile'
 import RemoteCursors, { participantTextColor, type RemoteCursorsHandle } from './RemoteCursors'
 
 type View = { scale: number; x: number; y: number }
@@ -51,6 +52,14 @@ type ObjectClipboard = { version: 1; texts: TextItem[]; stickers: StickerItem[];
 type FramePageClipboard = { version: 1; frameId: string; pages: PdfFramePage[] }
 type FramePageSelection = { frameId: string; pageIds: string[]; anchorId: string }
 type ObjectLock = { objectId: string; participantId: string; color: string }
+const formatObjectDate = (value?: string) => {
+  if (!value) return 'Нет данных'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? 'Нет данных' : new Intl.DateTimeFormat('ru-RU', {
+    dateStyle: 'long', timeStyle: 'short',
+  }).format(date)
+}
+const displayObjectActor = (name?: string) => name?.replace(/^(?:Гость|Аноним) ([A-Za-z0-9_-]{8})$/, '$1') || 'Нет данных'
 function participantInitial(name: string) {
   return Array.from(name.trim())[0]?.toLocaleUpperCase('ru-RU') ?? 'А'
 }
@@ -445,6 +454,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   const [drawingDraft, setDrawingDraft] = useState<DrawingDraft | null>(null)
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null)
   const [selectedImageId, setSelectedImageId] = useState<string | null>(null)
+  const [objectInfoId, setObjectInfoId] = useState<string | null>(null)
   const [selectedFramePage, setSelectedFramePage] = useState<FramePageSelection | null>(null)
   const [selectedStickerId, setSelectedStickerId] = useState<string | null>(null)
   const [editingStickerId, setEditingStickerId] = useState<string | null>(null)
@@ -465,10 +475,14 @@ export default function BoardCanvas({ boardId, saveRef }: {
   const [snapAnchor, setSnapAnchor] = useState<Anchor | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [participants, setParticipants] = useState<Participant[]>([])
+  const [participantsPanelOpen, setParticipantsPanelOpen] = useState(false)
+  const [participantQuery, setParticipantQuery] = useState('')
   const remoteCursorsRef = useRef<RemoteCursorsHandle>(null)
   const [syncError, setSyncError] = useState('')
   const [connected, setConnected] = useState(false)
   const [objectLocks, setObjectLocks] = useState<Record<string, ObjectLock>>({})
+  const objectLocksRef = useRef(objectLocks)
+  objectLocksRef.current = objectLocks
   const [grantedSelectionIds, setGrantedSelectionIds] = useState<string[]>([])
   const serverBoardRef = useRef<SavedBoard | null>(null)
   const currentBoardRef = useRef<SavedBoard | null>(null)
@@ -491,6 +505,33 @@ export default function BoardCanvas({ boardId, saveRef }: {
     const timer = window.setTimeout(() => setSyncError((current) => current === syncError ? '' : current), 5000)
     return () => window.clearTimeout(timer)
   }, [syncError])
+
+  useEffect(() => {
+    if (!participantsPanelOpen) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setParticipantsPanelOpen(false)
+    }
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (event.target instanceof Element && !event.target.closest('.board-participants-panel, .board-presence')) {
+        setParticipantsPanelOpen(false)
+      }
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    document.addEventListener('pointerdown', closeOnOutsideClick)
+    return () => {
+      window.removeEventListener('keydown', closeOnEscape)
+      document.removeEventListener('pointerdown', closeOnOutsideClick)
+    }
+  }, [participantsPanelOpen])
+
+  const refreshProfile = () => {
+    const token = sessionTokenRef.current
+    if (!token) return
+    void updateBoardProfile(boardId, token).catch((error) => {
+      if (error instanceof ApiError && error.status === 404) window.location.assign('/')
+      else console.error('Не удалось обновить роль участника', error)
+    })
+  }
 
   const requestSelection = (ids: string[]) => {
     const socket = socketRef.current
@@ -630,7 +671,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
           if (message.sessionToken) {
             sessionTokenRef.current = message.sessionToken
             requestSelection(desiredSelectionRef.current)
-            socket?.send(JSON.stringify({ type: 'profile', name: profileName() }))
+            refreshProfile()
           }
           if (!writeRecoveryRef.current) acceptServerBoard({ ...message.content, id: boardId }, message.revision)
         } else if (message.type === 'patch' && message.patch && message.revision !== undefined) {
@@ -681,13 +722,9 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }, [boardId, loaded])
 
   useEffect(() => {
-    const onProfileChange = () => {
-      if (socketRef.current?.readyState !== WebSocket.OPEN) return
-      socketRef.current.send(JSON.stringify({ type: 'profile', name: profileName() }))
-    }
-    window.addEventListener(AUTH_CHANGED_EVENT, onProfileChange)
-    return () => window.removeEventListener(AUTH_CHANGED_EVENT, onProfileChange)
-  }, [])
+    window.addEventListener(AUTH_CHANGED_EVENT, refreshProfile)
+    return () => window.removeEventListener(AUTH_CHANGED_EVENT, refreshProfile)
+  }, [boardId])
 
   const saveNow = async () => {
     if (!loaded) return ''
@@ -1885,6 +1922,48 @@ export default function BoardCanvas({ boardId, saveRef }: {
     setSelectedArrowId(null)
   }
 
+  const pastePlainText = (value: string) => {
+    const text = value.replace(/\r\n?/g, '\n')
+    const board = boardRef.current
+    const view = viewRef.current
+    if (!text.trim() || !board || !view) return
+    const container = document.createElement('div')
+    container.textContent = text
+    const height = Math.min(BOARD_HEIGHT, Math.max(INITIAL_TEXT_HEIGHT, text.split('\n').length * 12 + 8))
+    const width = Math.min(420, Math.max(INITIAL_TEXT_WIDTH, board.clientWidth * 0.7 / view.scale))
+    const centerX = (board.clientWidth / 2 - view.x) / view.scale
+    const centerY = (board.clientHeight / 2 - view.y) / view.scale
+    const id = crypto.randomUUID()
+    const item = constrainText({
+      id, x: centerX - width / 2, y: centerY - height / 2,
+      width, height, baseHeight: INITIAL_TEXT_HEIGHT,
+      html: container.innerHTML, wrap: true, fontSize: MIN_FONT_SIZE,
+      fontFamily: "'Doska', Arial, sans-serif", color: '#272727', highlight: 'transparent',
+      align: 'left', opacity: 1, comment: '',
+    }, view, board.clientHeight)
+    clearTextSelection()
+    setTexts((current) => [...current, item])
+    placeNewObjectsOnTop([id])
+    applyObjectSelection([])
+    setSelectedId(id)
+  }
+
+  const pasteFromContextMenu = async () => {
+    try {
+      const value = await navigator.clipboard.readText()
+      const framePage = value.startsWith(FRAME_PAGE_CLIPBOARD_PREFIX) ? parseFramePageClipboard(value) : null
+      if (framePage && pasteFramePage(framePage)) return
+      const payload = value.startsWith(OBJECT_CLIPBOARD_PREFIX) ? parseObjectClipboard(value)
+        : objectClipboardRef.current && value === objectClipboardPlainText(objectClipboardRef.current)
+          ? objectClipboardRef.current : null
+      if (payload) pasteObjects(payload)
+      else pastePlainText(value)
+    } catch {
+      if (framePageClipboardRef.current && pasteFramePage(framePageClipboardRef.current)) return
+      if (objectClipboardRef.current) pasteObjects(objectClipboardRef.current)
+    }
+  }
+
   useEffect(() => {
     const editableTarget = (target: EventTarget | null) => target instanceof HTMLElement
       && (target.isContentEditable || Boolean(target.closest('input, textarea, select')))
@@ -1954,9 +2033,15 @@ export default function BoardCanvas({ boardId, saveRef }: {
         .map((item) => item.getAsFile()).filter((file): file is File => file !== null)
       const files = itemFiles.length ? itemFiles
         : Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'))
-      if (!files.length) return
-      event.preventDefault()
-      void pasteImageFiles(files).catch((error) => console.error('Не удалось вставить изображение', error))
+      if (files.length) {
+        event.preventDefault()
+        void pasteImageFiles(files).catch((error) => console.error('Не удалось вставить изображение', error))
+        return
+      }
+      if (plain?.trim()) {
+        event.preventDefault()
+        pastePlainText(plain)
+      }
     }
     window.addEventListener('copy', onCopy)
     window.addEventListener('paste', onPaste)
@@ -1981,6 +2066,15 @@ export default function BoardCanvas({ boardId, saveRef }: {
       window.removeEventListener('resize', closeOnResize)
     }
   }, [boardContextMenu])
+
+  useEffect(() => {
+    if (!objectInfoId) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setObjectInfoId(null)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [objectInfoId])
 
   useEffect(() => {
     const ids = multiSelectedIds.length ? multiSelectedIds : selectedId ? [selectedId] : []
@@ -2151,7 +2245,8 @@ export default function BoardCanvas({ boardId, saveRef }: {
     if (!board || !canvas || !drawingCapture) return
 
     let previousSize = { width: 0, height: 0 }
-    let drag: { kind: 'pan' | 'select'; pointerId: number; x: number; y: number; startX: number; startY: number } | null = null
+    let drag: { kind: 'pan' | 'select'; pointerId: number; x: number; y: number;
+      startX: number; startY: number; frameId?: string } | null = null
     let drawingGesture: DrawingDraft & { pointerId: number } | null = null
     let drawingPointerSurface: Element | null = null
     let frame: number | null = null
@@ -2373,6 +2468,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
         setSelectedStickerId(null)
         setSelectedDrawingId(null)
         setSelectedImageId(null)
+        setSelectedFramePage(null)
         setSelectedId(null)
         setMultiSelectedIds([])
         setEditingId(null)
@@ -2453,11 +2549,22 @@ export default function BoardCanvas({ boardId, saveRef }: {
         setSelectedStickerId(null)
         setSelectedDrawingId(null)
         setSelectedImageId(null)
+        setSelectedFramePage(null)
         setSelectedId(null)
         setMultiSelectedIds([])
         setEditingId(null)
         setFocusId(null)
-        drag = { kind: 'select', pointerId: event.pointerId, x, y, startX: x, startY: y }
+        const view = viewRef.current
+        const worldX = view ? (x - view.x) / view.scale : -1
+        const worldY = view ? (y - view.y) / view.scale : -1
+        const frameAtStart = [...imagesRef.current].reverse().find((image) => {
+          const lock = objectLocksRef.current[image.id]
+          return image.frame && (!lock || lock.participantId === selfIdRef.current)
+            && worldX >= image.x && worldX <= image.x + image.width
+            && worldY >= image.y && worldY <= image.y + image.height
+        })
+        drag = { kind: 'select', pointerId: event.pointerId, x, y, startX: x, startY: y,
+          frameId: frameAtStart?.id }
       }
       canvas.setPointerCapture(event.pointerId)
     }
@@ -2541,27 +2648,37 @@ export default function BoardCanvas({ boardId, saveRef }: {
           const bottom = (Math.max(drag.startY, y) - view.y) / view.scale
           const overlaps = (item: { x: number; y: number; width: number; height: number }) =>
             item.x < right && item.x + item.width > left && item.y < bottom && item.y + item.height > top
-          const textIds = textsRef.current.filter(overlaps).map((item) => item.id)
-          const stickerIds = stickersRef.current.filter(overlaps).map((item) => item.id)
-          const tableIds = tablesRef.current.filter((item) => overlaps({ x: item.x, y: item.y,
-            width: tableWidth(item), height: tableHeight(item) })).map((item) => item.id)
-          const drawingIds = drawingsRef.current.filter(overlaps).map((item) => item.id)
-          const imageIds = imagesRef.current.filter(overlaps).map((item) => item.id)
-          const arrowIds = arrowsRef.current.filter((arrow) => {
-            const geometry = arrowGeometriesRef.current.get(arrow.id)
-            if (!geometry) return false
-            return overlaps(arrowSelectionBounds(geometry, 8 / view.scale))
-          }).map((arrow) => arrow.id)
-          const ids = [...drawingIds, ...imageIds, ...stickerIds, ...tableIds, ...textIds, ...arrowIds]
-          const single = ids.length === 1 ? ids[0] : null
-          setSelectedId(single && textIds.includes(single) ? single : null)
-          setSelectedStickerId(single && stickerIds.includes(single) ? single : null)
-          setSelectedTableId(single && tableIds.includes(single) ? single : null)
-          setSelectedTableCells([])
-          setSelectedDrawingId(single && drawingIds.includes(single) ? single : null)
-          setSelectedImageId(single && imageIds.includes(single) ? single : null)
-          setSelectedArrowId(single && arrowIds.includes(single) ? single : null)
-          setMultiSelectedIds(ids.length > 1 ? ids : [])
+          const frameId = drag.frameId
+          const frame = frameId ? imagesRef.current.find((image) => image.id === frameId) : null
+          const pageIds = frame?.framePages?.filter((page) => overlaps({
+            x: frame.x + page.x, y: frame.y + page.y, width: page.width, height: page.height,
+          })).map((page) => page.id) ?? []
+          if (frame && pageIds.length) {
+            setSelectedImageId(frame.id)
+            setSelectedFramePage({ frameId: frame.id, pageIds, anchorId: pageIds[0] })
+          } else {
+            const textIds = textsRef.current.filter(overlaps).map((item) => item.id)
+            const stickerIds = stickersRef.current.filter(overlaps).map((item) => item.id)
+            const tableIds = tablesRef.current.filter((item) => overlaps({ x: item.x, y: item.y,
+              width: tableWidth(item), height: tableHeight(item) })).map((item) => item.id)
+            const drawingIds = drawingsRef.current.filter(overlaps).map((item) => item.id)
+            const imageIds = imagesRef.current.filter((item) => !item.frame && overlaps(item)).map((item) => item.id)
+            const arrowIds = arrowsRef.current.filter((arrow) => {
+              const geometry = arrowGeometriesRef.current.get(arrow.id)
+              if (!geometry) return false
+              return overlaps(arrowSelectionBounds(geometry, 8 / view.scale))
+            }).map((arrow) => arrow.id)
+            const ids = [...drawingIds, ...imageIds, ...stickerIds, ...tableIds, ...textIds, ...arrowIds]
+            const single = ids.length === 1 ? ids[0] : null
+            setSelectedId(single && textIds.includes(single) ? single : null)
+            setSelectedStickerId(single && stickerIds.includes(single) ? single : null)
+            setSelectedTableId(single && tableIds.includes(single) ? single : null)
+            setSelectedTableCells([])
+            setSelectedDrawingId(single && drawingIds.includes(single) ? single : null)
+            setSelectedImageId(single && imageIds.includes(single) ? single : null)
+            setSelectedArrowId(single && arrowIds.includes(single) ? single : null)
+            setMultiSelectedIds(ids.length > 1 ? ids : [])
+          }
         }
       }
       drag = null
@@ -2695,6 +2812,18 @@ export default function BoardCanvas({ boardId, saveRef }: {
     strikeThrough: selectedTexts.every((item) => Boolean(item.strikeThrough)),
   } : undefined
   const visible = visibleVerticalBounds(viewState, boardRef.current?.clientHeight ?? 0)
+  const onlineParticipants = participants.filter((participant) => participant.online)
+  const selfParticipant = onlineParticipants.find((participant) => participant.id === selfIdRef.current)
+  const visibleParticipants = selfParticipant
+    ? [selfParticipant, ...onlineParticipants.filter((participant) => participant.id !== selfParticipant.id).slice(0, 2)]
+    : onlineParticipants.slice(0, 3)
+  const hiddenParticipantCount = onlineParticipants.length - visibleParticipants.length
+  const panelParticipants = selfParticipant
+    ? [selfParticipant, ...participants.filter((participant) => participant.id !== selfParticipant.id)]
+    : participants
+  const normalizedParticipantQuery = participantQuery.trim().toLocaleLowerCase('ru-RU')
+  const filteredParticipants = panelParticipants.filter((participant) => participant.name
+    .toLocaleLowerCase('ru-RU').includes(normalizedParticipantQuery))
 
   if (!loaded) return <main className="board board--loading" role="status">
     {syncError
@@ -2873,6 +3002,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
         }))}
         onDash={(dash) => setArrows((current) => current.map((arrow) => arrow.id === selectedArrow.id ? { ...arrow, dash } : arrow))}
         onLayer={(action) => changeObjectLayer([selectedArrow.id], action)}
+        onInfo={() => setObjectInfoId(selectedArrow.id)}
         onDelete={() => { setArrows((current) => current.filter((arrow) => arrow.id !== selectedArrow.id)); setSelectedArrowId(null) }} />}
       {viewState && canEditSelected && navigationMode === 'cursor' && selectedGroupItems.length > 1 && <GroupSelection items={selectedGroupItems} view={viewState}
         minY={textOnlyMultiSelection ? visible.top : 0} maxY={textOnlyMultiSelection ? visible.bottom : BOARD_HEIGHT}
@@ -2899,6 +3029,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
           }
         }}
         onLayer={(action) => changeObjectLayer([selectedTable.id], action)}
+        onInfo={() => setObjectInfoId(selectedTable.id)}
         onDelete={() => deleteTable(selectedTable.id)} />}
       {selectedText && viewState && canEditSelected && navigationMode === 'cursor' && <TextToolbar key={multiSelectedIds.length ? multiSelectedIds.join(':') : selectedText.id}
         item={selectedText} items={selectedTexts} centerX={toolbarCenterX} top={toolbarTop} activeFormatsOverride={groupFormats}
@@ -2906,12 +3037,14 @@ export default function BoardCanvas({ boardId, saveRef }: {
         onFormat={formatText} onColor={setTextColor}
         onCopy={() => { const payload = selectedObjectClipboard(); if (payload) writeObjectClipboard(payload) }}
         onLayer={(action) => changeObjectLayer(selectedTexts.map((item) => item.id), action)}
+        onInfo={() => setObjectInfoId(selectedText.id)}
         onDelete={deleteSelectedTexts} />}
       {selectedSticker && viewState && canEditSelected && navigationMode === 'cursor' && <StickerToolbar item={selectedSticker}
         centerX={stickerToolbarCenterX} top={stickerToolbarTop}
         onChange={(changes) => changeSticker(selectedSticker.id, changes)}
         onFormat={formatSticker} onCopy={() => { const payload = selectedObjectClipboard(); if (payload) writeObjectClipboard(payload) }}
-        onLayer={(action) => changeObjectLayer([selectedSticker.id], action)} onDelete={() => deleteSticker(selectedSticker.id)} />}
+        onLayer={(action) => changeObjectLayer([selectedSticker.id], action)}
+        onInfo={() => setObjectInfoId(selectedSticker.id)} onDelete={() => deleteSticker(selectedSticker.id)} />}
       {selectedDrawing && viewState && canEditSelected && navigationMode === 'cursor' && !drawingStyle && <DrawingToolbar
         color={selectedDrawing.color} width={selectedDrawing.strokeWidth}
         centerX={drawingToolbarCenterX} top={drawingToolbarTop}
@@ -2919,17 +3052,28 @@ export default function BoardCanvas({ boardId, saveRef }: {
         onWidth={(strokeWidth) => changeDrawingStrokeWidth(selectedDrawing.id, strokeWidth)}
         onCopy={() => { const payload = selectedObjectClipboard(); if (payload) writeObjectClipboard(payload) }}
         onLayer={(action) => changeObjectLayer([selectedDrawing.id], action)}
+        onInfo={() => setObjectInfoId(selectedDrawing.id)}
         onDelete={() => {
           setDrawings((current) => current.filter((drawing) => drawing.id !== selectedDrawing.id))
           setSelectedDrawingId(null)
         }} />}
+      {selectedImageId && viewState && canEditSelected && navigationMode === 'cursor' &&
+        images.filter((image) => image.id === selectedImageId).map((image) =>
+          <ImageToolbar key={image.id} centerX={viewState.x + (image.x + image.width / 2) * viewState.scale}
+            top={Math.max(12, viewState.y + image.y * viewState.scale - 60)}
+            onInfo={() => setObjectInfoId(selectedFramePage?.frameId === image.id && selectedFramePage.pageIds.length === 1
+              ? selectedFramePage.pageIds[0] : image.id)} />)}
       {boardContextMenu && <div className="board-context-menu" role="menu" aria-label="Меню холста"
         style={{ left: Math.max(8, Math.min(window.innerWidth - 226, boardContextMenu.x)),
           top: Math.max(8, Math.min(window.innerHeight
-            - (boardContextMenu.pageId ? 102 : boardContextMenu.objectKind === 'arrow' ? 138
-              : boardContextMenu.objectKind ? 174 : 102), boardContextMenu.y)) }}
+            - (boardContextMenu.pageId ? 138 : boardContextMenu.objectKind === 'arrow' ? 174
+              : boardContextMenu.objectKind ? 210 : 102), boardContextMenu.y)) }}
         onPointerDown={(event) => event.stopPropagation()} onContextMenu={(event) => event.preventDefault()}>
         {boardContextMenu.pageId && boardContextMenu.objectId ? <>
+          <button type="button" role="menuitem" onClick={() => {
+            setObjectInfoId(boardContextMenu.pageId!)
+            setBoardContextMenu(null)
+          }}><span>Сведения</span></button>
           <button type="button" role="menuitem" onClick={() => {
             const payload = selectedFramePageClipboard()
             setBoardContextMenu(null)
@@ -2956,6 +3100,10 @@ export default function BoardCanvas({ boardId, saveRef }: {
             setBoardContextMenu(null)
           }}><span>На задний план</span><span className="board-context-menu__shortcut">[</span></button>
           <button type="button" role="menuitem" onClick={() => {
+            setObjectInfoId(boardContextMenu.objectId!)
+            setBoardContextMenu(null)
+          }}><span>Сведения</span></button>
+          <button type="button" role="menuitem" onClick={() => {
             const { objectKind, objectId } = boardContextMenu
             setBoardContextMenu(null)
             if (objectKind === 'text') deleteSelectedTexts()
@@ -2974,15 +3122,26 @@ export default function BoardCanvas({ boardId, saveRef }: {
           }}><span>Удалить</span><span className="board-context-menu__shortcut">Delete</span></button>
         </> : <>
           <button type="button" role="menuitem" onClick={() => {
-            const framePage = framePageClipboardRef.current
-            const payload = objectClipboardRef.current
             setBoardContextMenu(null)
-            if (framePage && pasteFramePage(framePage)) return
-            if (payload) pasteObjects(payload)
+            void pasteFromContextMenu()
           }}><span>Вставить</span><span className="board-context-menu__shortcut">Ctrl+V</span></button>
           <span className="board-context-menu__divider" aria-hidden="true" />
           <button type="button" role="menuitem" disabled><span>Комментарий</span></button>
         </>}
+      </div>}
+      {objectInfoId && <div className="board-info-backdrop" onPointerDown={(event) => {
+        if (event.target === event.currentTarget) setObjectInfoId(null)
+      }}>
+        <section className="board-info-dialog" role="dialog" aria-modal="true" aria-label="Сведения об объекте">
+          <div className="board-info-dialog__header"><h2>Сведения</h2>
+            <button type="button" aria-label="Закрыть сведения" onClick={() => setObjectInfoId(null)}>×</button></div>
+          <dl>
+            <dt>Кто создал</dt><dd>{displayObjectActor(serverBoardRef.current?.objectMeta?.[objectInfoId]?.createdBy)}</dd>
+            <dt>Когда создали</dt><dd>{formatObjectDate(serverBoardRef.current?.objectMeta?.[objectInfoId]?.createdAt)}</dd>
+            <dt>Последнее изменение кем</dt><dd>{displayObjectActor(serverBoardRef.current?.objectMeta?.[objectInfoId]?.updatedBy)}</dd>
+            <dt>Когда было последнее изменение</dt><dd>{formatObjectDate(serverBoardRef.current?.objectMeta?.[objectInfoId]?.updatedAt)}</dd>
+          </dl>
+        </section>
       </div>}
       <ToolPanel resetToCursorToken={resetToCursorToken} boardScale={viewState?.scale ?? 1} onDocumentFile={addDocumentFile} onNavigationModeChange={(mode) => {
         navigationModeRef.current = mode
@@ -3078,12 +3237,54 @@ export default function BoardCanvas({ boardId, saveRef }: {
         atMaxZoom={zoomLimits.atMax}
       />
       <RemoteCursors ref={remoteCursorsRef} participants={participants} selfId={selfIdRef.current} view={viewState} />
-      <div className="board-presence" role="status" aria-live="polite"
-        aria-label={connected ? `Участников на доске: ${participants.length}` : 'Подключение к доске'}>
-        {participants.slice(0, 5).map((participant, index) => <span key={participant.id}
-          className="board-presence__avatar" style={{ backgroundColor: participant.color, color: participantTextColor(participant.color) }}
-          title={`${participant.name} ${index + 1}`}>{participantInitial(participant.name)}</span>)}
-      </div>
+      <button className="board-presence" type="button" aria-expanded={participantsPanelOpen}
+        aria-controls={participantsPanelOpen ? 'board-participants-panel' : undefined}
+        aria-label={connected ? `Участники на доске: ${onlineParticipants.length}. ${participantsPanelOpen ? 'Закрыть' : 'Открыть'} список участников` : 'Подключение к доске'}
+        onClick={() => setParticipantsPanelOpen((current) => !current)}>
+        {visibleParticipants.map((participant, index) => {
+          const isSelf = participant.id === selfIdRef.current
+          return <span key={participant.id}
+            className="board-presence__avatar"
+            style={{ backgroundColor: participant.color, color: participantTextColor(participant.color),
+              zIndex: visibleParticipants.length - index }}
+            title={isSelf ? `${participant.name} (вы)` : participant.name}>
+            {participantInitial(participant.name)}
+          </span>
+        })}
+        {hiddenParticipantCount > 0 && <span className="board-presence__overflow">+{hiddenParticipantCount}</span>}
+      </button>
+      {participantsPanelOpen && <aside id="board-participants-panel" className="board-participants-panel"
+        aria-label="Участники доски" onPointerMove={(event) => event.stopPropagation()}
+        onContextMenu={(event) => event.stopPropagation()}>
+        <div className="board-participants-panel__header">
+          <h2>Участники</h2>
+          <button type="button" className="board-participants-panel__close" aria-label="Закрыть список участников"
+            onClick={() => setParticipantsPanelOpen(false)}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M5 5 19 19M19 5 5 19" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+        <input className="board-participants-panel__search" type="search" aria-label="Поиск участников по имени"
+          placeholder="Поиск участников" value={participantQuery}
+          onChange={(event) => setParticipantQuery(event.target.value)} />
+        <ul className="board-participants-panel__list">
+          {filteredParticipants.map((participant) => <li key={participant.id}
+            className={`board-participants-panel__person${participant.online ? '' : ' board-participants-panel__person--offline'}`}>
+            <span className="board-participants-panel__avatar" aria-hidden="true"
+              style={{ backgroundColor: participant.color, color: participantTextColor(participant.color) }}>
+              {participantInitial(participant.name)}
+            </span>
+            <span className="board-participants-panel__details">
+              <span className="board-participants-panel__name">{participant.name}</span>
+              <span className="board-participants-panel__role">{participant.role === 'admin' ? 'Администратор' : 'Гость'}</span>
+            </span>
+            {participant.id === selfIdRef.current && <span className="board-participants-panel__self">Вы</span>}
+          </li>)}
+        </ul>
+        {normalizedParticipantQuery && filteredParticipants.length === 0 &&
+          <p className="board-participants-panel__empty">Участники не найдены</p>}
+      </aside>}
       {syncError && <div className="board-sync-error" role="alert">{syncError}</div>}
     </main>
   )

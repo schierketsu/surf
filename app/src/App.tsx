@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import BoardCanvas from './BoardCanvas'
-import { createBoard, deleteBoard, listBoards, migrateLegacyBoards, renameBoard, type BoardSummary } from './boardStorage'
+import { createBoard, deleteBoard, listBoards, migrateLegacyBoards, removeBoardFromRecent,
+  renameBoard, setBoardFavorite,
+  type BoardSummary } from './boardStorage'
 import { createPublicFolder, deletePublicFolder, editPublicFolder, importLegacyPublicFolders,
   listPublicFolders, loadFolderState, publicFoldersSocket, saveFolderState, togglePublicBoardFolder,
   type BoardScope } from './folderStorage'
@@ -8,15 +10,24 @@ import { authLogin, authLogout, authMe, setProfileAuthenticated } from './demoPr
 import TemplateControl from './components/TemplateControl/TemplateControl'
 import { TEXT_COLORS } from './components/TextToolbar/TextToolbar'
 import menuIcon from '../../assets/free-icon-setting-2040504.png'
+import emptyStarIcon from '../../assets/free-icon-star-1828970.png'
+import filledStarIcon from '../../assets/free-icon-star-1828884 (1).png'
 import './HomeScreen.css'
 
 type BoardId = string
+type DashboardSection = 'mine' | 'all' | 'recent' | 'favorites'
 const boardPath = (id: BoardId) => `/doska/${id}`
 const CARDS_PER_PAGE = 15
 const MAX_FOLDER_NAME_LENGTH = 12
 const MAX_BOARD_NAME_LENGTH = 10
 const MAX_FOLDERS_PER_SCOPE = 5
 const FOLDER_COLORS = TEXT_COLORS.filter(({ name }) => name !== 'Белый' && name !== 'Жёлтый')
+const AVATAR_COLORS = TEXT_COLORS.slice(0, 10).map(({ value }) => value)
+
+function profileAvatarColor(name: string) {
+  const hash = Array.from(name).reduce((value, character) => (value * 31 + character.codePointAt(0)!) >>> 0, 0)
+  return AVATAR_COLORS[hash % AVATAR_COLORS.length]
+}
 
 function paginationItems(current: number, total: number): Array<number | 'ellipsis'> {
   const visible = new Set([1, total, current - 1, current, current + 1])
@@ -45,11 +56,22 @@ export default function App() {
   const [boardError, setBoardError] = useState('')
   const [page, setPage] = useState(currentPage)
   const [authenticated, setAuthenticated] = useState(false)
+  const [profileName, setProfileName] = useState('—')
+  const [adminPasswordRequired, setAdminPasswordRequired] = useState(false)
+  const [authReady, setAuthReady] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [dashboardPage, setDashboardPage] = useState(1)
-  const [activeScope, setActiveScope] = useState<BoardScope>('public')
+  const [activeScope, setActiveScope] = useState<DashboardSection>('mine')
+  const [loginOpen, setLoginOpen] = useState(false)
+  const [loginPassword, setLoginPassword] = useState('')
+  const [loginError, setLoginError] = useState('')
+  const [loginSaving, setLoginSaving] = useState(false)
   const [previews, setPreviews] = useState<Record<string, string>>({})
   const [openBoardMenuId, setOpenBoardMenuId] = useState<BoardId | null>(null)
+  const [favoriteSavingIds, setFavoriteSavingIds] = useState<string[]>([])
+  const favoriteRequestsRef = useRef(new Set<string>())
+  const [recentRemovingId, setRecentRemovingId] = useState<string | null>(null)
+  const recentRequestsRef = useRef(new Set<string>())
   const [openFolderMenuId, setOpenFolderMenuId] = useState<string | null>(null)
   const [folderMenuColorsOpen, setFolderMenuColorsOpen] = useState(false)
   const [folderState, setFolderState] = useState(loadFolderState)
@@ -61,7 +83,7 @@ export default function App() {
   const [boardRenameSaving, setBoardRenameSaving] = useState(false)
   const [boardRenameError, setBoardRenameError] = useState('')
   const [newBoardName, setNewBoardName] = useState<string | null>(null)
-  const [newBoardScope, setNewBoardScope] = useState<BoardScope>('public')
+  const [newBoardScope, setNewBoardScope] = useState<BoardScope>('mine')
   const [boardCreateSaving, setBoardCreateSaving] = useState(false)
   const [boardCreateError, setBoardCreateError] = useState('')
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null)
@@ -74,19 +96,24 @@ export default function App() {
   const boardRenameDialogRef = useRef<HTMLDialogElement>(null)
   const newBoardNameRef = useRef<HTMLInputElement>(null)
   const boardCreateDialogRef = useRef<HTMLDialogElement>(null)
+  const loginDialogRef = useRef<HTMLDialogElement>(null)
+  const loginPasswordRef = useRef<HTMLInputElement>(null)
   const folderEditorRef = useRef<HTMLDivElement>(null)
   const addFolderRef = useRef<HTMLButtonElement>(null)
   const isEditingFolder = folderDraft !== null
   const isCreatingFolder = folderDraft !== null && !folderDraft.id
   const publicFolders = folderState.folders.filter((folder) => folder.scope === 'public')
-  const activeFolderCount = folderState.folders.filter((folder) => folder.scope === activeScope).length
+  const folderScope: BoardScope = activeScope === 'all' ? 'public' : 'mine'
+  const activeFolderCount = folderState.folders.filter((folder) => folder.scope === folderScope).length
   const assignedFolders = Object.fromEntries(boards.map((board) => [board.id,
     folderState.folders.filter((folder) => folder.scope === board.scope
       && folderState.boardFolders[board.id]?.includes(folder.id))])) as Record<BoardId, typeof publicFolders>
-  const visibleBoards = boards.filter((board) => board.scope === activeScope
+  const visibleBoards = boards.filter((board) => (activeScope === 'mine' ? board.owned && board.scope === 'mine'
+    : activeScope === 'all' ? authenticated : activeScope === 'recent' ? Boolean(board.lastOpenedAt) : board.favorite)
     && (!selectedFolderId || assignedFolders[board.id].some((folder) => folder.id === selectedFolderId))
     && board.name.toLocaleLowerCase('ru-RU').includes(searchQuery.trim().toLocaleLowerCase('ru-RU')))
-    .sort((first, second) => new Date(second.createdAt).getTime() - new Date(first.createdAt).getTime())
+    .sort((first, second) => new Date(activeScope === 'recent' ? second.lastOpenedAt ?? second.createdAt : second.createdAt).getTime()
+      - new Date(activeScope === 'recent' ? first.lastOpenedAt ?? first.createdAt : first.createdAt).getTime())
   const dashboardPageCount = Math.max(1, Math.ceil(visibleBoards.length / CARDS_PER_PAGE))
 
   useEffect(() => setDashboardPage((current) => Math.min(current, dashboardPageCount)), [dashboardPageCount])
@@ -99,11 +126,18 @@ export default function App() {
 
   useEffect(() => {
     let active = true
-    const refresh = () => { void authMe().then((value) => {
+    const refresh = () => { void authMe().then((status) => {
       if (!active) return
+      const value = status.authenticated
+      setAuthReady(true)
+      setAdminPasswordRequired(status.demoAdminPasswordRequired)
       setAuthenticated(value)
+      setProfileName(status.name)
       setProfileAuthenticated(value)
-      void listBoards().then(setBoards)
+      setActiveScope((current) => (value && (current === 'recent' || current === 'favorites'))
+        || (!value && current === 'all') ? 'mine' : current)
+      void (value ? migrateLegacyBoards() : Promise.resolve()).catch((error) =>
+        console.error('Не удалось перенести локальные доски', error)).finally(() => void listBoards().then(setBoards))
       if (value) void refreshPublicFolders(true).catch(() => setBoardError('Не удалось перенести общие папки'))
     }).catch(() => { if (active) setBoardError('Не удалось проверить вход') }) }
     refresh()
@@ -112,22 +146,32 @@ export default function App() {
   }, [])
 
   const submitLogin = async () => {
+    if (loginSaving) return
+    setLoginSaving(true)
     try {
-      await authLogin()
+      const profile = await authLogin(loginPassword)
       setAuthenticated(true)
+      setProfileName(profile.name)
       setProfileAuthenticated(true)
+      setActiveScope('mine')
+      setLoginOpen(false)
+      setLoginPassword('')
+      setLoginError('')
       setBoardError('')
+      await migrateLegacyBoards().catch((error) => console.error('Не удалось перенести локальные доски', error))
       setBoards(await listBoards())
       await refreshPublicFolders(true)
-    } catch (error) { setBoardError(error instanceof Error ? error.message : 'Не удалось войти') }
+    } catch (error) { setLoginError(error instanceof Error ? error.message : 'Не удалось войти') }
+    finally { setLoginSaving(false) }
   }
 
   const leaveProfile = async () => {
     try {
-      await authLogout()
+      const profile = await authLogout()
       setAuthenticated(false)
+      setProfileName(profile.name)
       setProfileAuthenticated(false)
-      setActiveScope('public')
+      setActiveScope('mine')
       setSelectedFolderId(null)
       setBoards(await listBoards())
     } catch { setBoardError('Не удалось выйти') }
@@ -155,6 +199,7 @@ export default function App() {
     })
   }
   useEffect(() => {
+    if (!authenticated) return
     let stopped = false
     let socket: WebSocket | null = null
     let retry: number | undefined
@@ -171,7 +216,14 @@ export default function App() {
     connect()
     const interval = window.setInterval(refresh, 5000)
     return () => { stopped = true; window.clearInterval(interval); window.clearTimeout(retry); socket?.close() }
-  }, [])
+  }, [authenticated])
+  useEffect(() => {
+    const dialog = loginDialogRef.current
+    if (!dialog) return
+    if (loginOpen && !dialog.open) dialog.showModal()
+    if (!loginOpen && dialog.open) dialog.close()
+    if (loginOpen) loginPasswordRef.current?.focus()
+  }, [loginOpen])
   useEffect(() => {
     if (!isEditingFolder) return
     const input = folderNameRef.current
@@ -265,8 +317,7 @@ export default function App() {
         setBoardError('')
       }
     }).catch(() => { if (!cancelled) setBoardError('Не удалось загрузить доски. Проверьте соединение с сервером.') }) }
-    void migrateLegacyBoards().catch((error) => console.error('Не удалось перенести локальные доски', error))
-      .finally(refresh)
+    refresh()
     window.addEventListener('focus', refresh)
     const interval = window.setInterval(refresh, 5000)
     return () => { cancelled = true; window.removeEventListener('focus', refresh); window.clearInterval(interval) }
@@ -311,12 +362,12 @@ export default function App() {
     }
     setBoardCreateSaving(true)
     try {
-      const targetFolderId = newBoardScope === activeScope ? selectedFolderId : null
+      const targetFolderId = authenticated && newBoardScope === folderScope ? selectedFolderId : null
       const created = await createBoard(name, newBoardScope,
         newBoardScope === 'public' ? targetFolderId ?? undefined : undefined)
       setBoards((current) => [...current, created])
       setNewBoardName(null)
-      setActiveScope(newBoardScope)
+      setActiveScope(newBoardScope === 'public' ? 'all' : 'mine')
       setSelectedFolderId(targetFolderId)
       setBoardCreateError('')
       setSearchQuery('')
@@ -327,7 +378,7 @@ export default function App() {
           boardFolders: { ...current.boardFolders, [created.id]: [targetFolderId] } }))
         else void refreshPublicFolders().catch(() => setBoardError('Доска создана, но не удалось обновить папки'))
       }
-    } catch { setBoardCreateError('Не удалось создать доску') }
+    } catch (error) { setBoardCreateError(error instanceof Error ? error.message : 'Не удалось создать доску') }
     finally { setBoardCreateSaving(false) }
   }
   const cancelBoardCreate = () => {
@@ -356,7 +407,8 @@ export default function App() {
     setBoardRenameSaving(true)
     try {
       const changed = await renameBoard(id, name)
-      setBoards((current) => current.map((item) => item.id === id ? changed : item))
+      setBoards((current) => current.map((item) => item.id === id ? { ...item, ...changed,
+        favorite: item.favorite, lastOpenedAt: item.lastOpenedAt } : item))
       setBoardDraft((current) => current?.id === id ? null : current)
       setBoardRenameError('')
     } catch { setBoardRenameError('Не удалось переименовать доску') }
@@ -368,7 +420,7 @@ export default function App() {
     setBoardRenameError('')
   }
   const removeBoard = async (board: BoardSummary) => {
-    if (!authenticated) return
+    if (!authenticated && !board.owned) return
     try {
       await deleteBoard(board.id)
       setBoards((current) => current.filter((item) => item.id !== board.id))
@@ -376,6 +428,37 @@ export default function App() {
       setFolderState((current) => ({ ...current, boardFolders: Object.fromEntries(Object.entries(current.boardFolders).filter(([id]) => id !== board.id)) }))
       setOpenBoardMenuId(null)
     } catch { setBoardError('Не удалось удалить доску') }
+  }
+
+  const toggleFavorite = async (board: BoardSummary) => {
+    if (favoriteRequestsRef.current.has(board.id)) return
+    favoriteRequestsRef.current.add(board.id)
+    setFavoriteSavingIds((current) => [...current, board.id])
+    try {
+      const { favorite } = await setBoardFavorite(board.id, !board.favorite)
+      setBoards((current) => current.map((item) => item.id === board.id ? { ...item, favorite } : item))
+      setOpenBoardMenuId(null)
+    } catch { setBoardError('Не удалось изменить избранное') }
+    finally {
+      favoriteRequestsRef.current.delete(board.id)
+      setFavoriteSavingIds((current) => current.filter((id) => id !== board.id))
+    }
+  }
+
+  const removeFromRecent = async (board: BoardSummary) => {
+    if (!board.lastOpenedAt || recentRequestsRef.current.has(board.id)) return
+    recentRequestsRef.current.add(board.id)
+    setRecentRemovingId(board.id)
+    try {
+      await removeBoardFromRecent(board.id)
+      setBoards((current) => current.map((item) => item.id === board.id ? { ...item, lastOpenedAt: null } : item))
+      setOpenBoardMenuId(null)
+      setBoardError('')
+    } catch { setBoardError('Не удалось убрать доску из недавних') }
+    finally {
+      recentRequestsRef.current.delete(board.id)
+      setRecentRemovingId(null)
+    }
   }
 
   const changeDashboardPage = (nextPage: number) => {
@@ -386,7 +469,7 @@ export default function App() {
     window.requestAnimationFrame(() => window.scrollTo(0, 0))
   }
 
-  const selectScope = (scope: BoardScope) => {
+  const selectScope = (scope: DashboardSection) => {
     setActiveScope(scope)
     setSelectedFolderId(null)
     setFolderDraft(null)
@@ -397,11 +480,12 @@ export default function App() {
   }
 
   const startFolder = (scope: BoardScope) => {
+    if (!authenticated) return
     if (folderState.folders.filter((folder) => folder.scope === scope).length >= MAX_FOLDERS_PER_SCOPE) {
       setBoardError('В разделе может быть не больше 5 папок.')
       return
     }
-    setActiveScope(scope)
+    setActiveScope(scope === 'public' ? 'all' : 'mine')
     setSelectedFolderId(null)
     setOpenFolderMenuId(null)
     if (folderDraft?.scope === scope) { folderNameRef.current?.focus(); return }
@@ -515,17 +599,18 @@ export default function App() {
     </button>
   </div>
 
-  const scope = activeScope
+  const scope = folderScope
 
   if (page === 'home') return <main className="home-screen">
     <aside className="home-screen__sidebar" aria-label="Боковая панель">
       <nav className="home-screen__sidebar-nav" aria-label="Разделы досок">
-        {(['mine', 'public'] as const).map((section) => <button className="home-screen__all-boards"
+        {(authenticated ? ['mine', 'all'] : ['mine', 'recent', 'favorites']).map((section) => <button className="home-screen__all-boards"
           key={section} type="button"
           data-active={activeScope === section}
           aria-current={activeScope === section && selectedFolderId === null ? 'page' : undefined}
-          onClick={() => selectScope(section)}>{section === 'mine' ? 'Личные доски' : 'Публичные доски'}</button>)}
-        <div className="home-screen__board-section">
+          onClick={() => selectScope(section as DashboardSection)}>{section === 'mine' ? 'Личные доски'
+            : section === 'all' ? 'Все доски' : section === 'recent' ? 'Недавние' : 'Избранное'}</button>)}
+        {authenticated && <div className="home-screen__board-section">
         <div className="home-screen__folders-row">
           <div className="home-screen__folders" aria-label="Папки">
             <svg className="home-screen__folders-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -536,7 +621,7 @@ export default function App() {
           <button className="home-screen__add-folder" type="button" aria-label={`Добавить папку в ${scope === 'mine' ? 'Личные доски' : 'Публичные доски'}`}
             title={activeFolderCount >= MAX_FOLDERS_PER_SCOPE ? 'Максимум 5 папок в разделе' : undefined}
             disabled={activeFolderCount >= MAX_FOLDERS_PER_SCOPE}
-            ref={activeScope === scope ? addFolderRef : undefined} onClick={() => startFolder(scope)}>
+            ref={addFolderRef} onClick={() => startFolder(scope)}>
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
             </svg>
@@ -555,10 +640,10 @@ export default function App() {
                   setOpenBoardMenuId(null)
                   setBoardDraft(null)
                   setFolderMenuColorsOpen(false)
-                  if (activeScope === scope && selectedFolderId === folder.id) {
+                   if (folderScope === scope && selectedFolderId === folder.id) {
                     setOpenFolderMenuId((current) => current === folder.id ? null : folder.id)
                   } else {
-                    setActiveScope(scope)
+                     setActiveScope(scope === 'public' ? 'all' : 'mine')
                     setSelectedFolderId(folder.id)
                     setOpenFolderMenuId(null)
                     setDashboardPage(1)
@@ -593,18 +678,23 @@ export default function App() {
               </div>}
             </div>)}
         </div>
-        </div>
+        </div>}
       </nav>
-      <div className="home-screen__profile">
-        <span className="home-screen__avatar" aria-hidden="true" />
+      <div className="home-screen__profile" data-ready={authReady} aria-busy={!authReady}>
+        <span className="home-screen__avatar" aria-hidden="true" style={{
+          backgroundColor: profileAvatarColor(profileName), color: '#fff',
+        }}>{Array.from(profileName.trim())[0]?.toLocaleUpperCase('ru-RU') ?? 'А'}</span>
         <span className="home-screen__profile-details">
-          <span>{authenticated ? 'Саламон М.' : 'Аноним'}</span>
+          <span>{profileName}</span>
           <span className="home-screen__profile-role">{authenticated ? 'Администратор' : 'Гость'}</span>
         </span>
         <button className="home-screen__auth-button" type="button"
-          onClick={() => { if (authenticated) void leaveProfile(); else void submitLogin() }}
-          title={authenticated ? 'Выйти' : 'Войти как Саламон М.'}
-          aria-label={authenticated ? 'Выйти из профиля' : 'Войти как Саламон М.'}>
+          disabled={!authReady}
+          onClick={() => { if (authenticated) void leaveProfile()
+            else if (adminPasswordRequired) { setLoginError(''); setLoginOpen(true) }
+            else void submitLogin() }}
+          title={authenticated ? 'Выйти из режима администратора' : 'Войти как администратор'}
+          aria-label={authenticated ? 'Выйти из режима администратора' : 'Войти как администратор'}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             {authenticated ? <>
               <path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5" />
@@ -623,9 +713,11 @@ export default function App() {
           value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setBoardDraft(null); setDashboardPage(1) }} />
       </div>
       <div className="home-screen__actions">
-        <button className="home-screen__create" type="button" disabled={!authenticated}
-          title={!authenticated ? 'Для создания доски войдите как Саламон М.' : undefined}
-          onClick={() => { setBoardCreateError(''); setNewBoardScope(activeScope); setNewBoardName('') }}>Новая доска</button>
+        {(authenticated || activeScope === 'mine') && <button className="home-screen__create" type="button"
+          disabled={!authenticated && boards.filter((board) => board.owned && board.scope === 'mine').length >= 5}
+          title={!authenticated && boards.filter((board) => board.owned && board.scope === 'mine').length >= 5
+            ? 'Можно создать не больше 5 личных досок' : undefined}
+          onClick={() => { setBoardCreateError(''); setNewBoardScope(authenticated && activeScope === 'all' ? 'public' : 'mine'); setNewBoardName('') }}>Новая доска</button>}
         <div className="home-screen__sort-controls" aria-label="Фильтры досок">
           <button className="home-screen__filter" type="button" disabled>Дата создания</button>
           <button className="home-screen__filter" type="button" disabled>
@@ -635,8 +727,10 @@ export default function App() {
       </div>
       {boardError && <p role="alert" className="home-screen__error">{boardError}</p>}
       <div className="home-screen__grid">
-        {activeScope === 'mine' && !selectedFolderId && visibleBoards.length === 0 && !searchQuery &&
-          <p className="home-screen__empty-folder">В разделе «Мои доски» пока пусто</p>}
+        {!selectedFolderId && visibleBoards.length === 0 && !searchQuery &&
+          <p className="home-screen__empty-folder home-screen__empty-folder--centered">{activeScope === 'mine' ? 'Личных досок пока нет'
+            : activeScope === 'recent' ? 'Вы пока не открывали доски' : activeScope === 'favorites'
+              ? 'В избранном пока нет досок' : 'Досок пока нет'}</p>}
         {selectedFolderId && visibleBoards.length === 0 && !searchQuery &&
           <p className="home-screen__empty-folder">В папке пока нет досок</p>}
         {searchQuery && visibleBoards.length === 0 && <p className="home-screen__empty-folder">Доски не найдены</p>}
@@ -648,11 +742,17 @@ export default function App() {
               aria-label={`Открыть доску ${board.name}`}>
               {previews[board.id] && <img className="home-screen__preview" src={previews[board.id]} alt="" />}
             </a>
-            {assignedFolders[board.id].length > 0 && <span className="home-screen__folder-tags" role="img"
+            {authenticated && assignedFolders[board.id].length > 0 && <span className="home-screen__folder-tags" role="img"
               aria-label={`Папки: ${assignedFolders[board.id].map((folder) => folder.name).join(', ')}`}>
               {assignedFolders[board.id].map((folder) => <span className="home-screen__folder-tag"
                 key={folder.id} style={{ backgroundColor: folder.color }} />)}
             </span>}
+            {!authenticated && <button className="home-screen__card-favorite-button" type="button"
+              aria-label={board.favorite ? `Убрать доску ${board.name} из избранного` : `Добавить доску ${board.name} в избранное`}
+              aria-pressed={board.favorite} title={board.favorite ? 'Убрать из избранного' : 'В избранное'}
+              disabled={favoriteSavingIds.includes(board.id)} onClick={() => { void toggleFavorite(board) }}>
+              <img src={board.favorite ? filledStarIcon : emptyStarIcon} alt="" aria-hidden="true" />
+            </button>}
             <button className="home-screen__card-menu-button" type="button"
               aria-label={`Меню доски ${board.name}`} aria-expanded={openBoardMenuId === board.id}
               aria-controls={openBoardMenuId === board.id ? `board-card-menu-${board.id}` : undefined}
@@ -661,7 +761,7 @@ export default function App() {
               <img src={menuIcon} alt="" aria-hidden="true" />
             </button>
             {openBoardMenuId === board.id && <div id={`board-card-menu-${board.id}`} className="home-screen__card-menu">
-              <div className={`home-screen__folder-submenu${folderMenuOpensLeft ? ' home-screen__folder-submenu--left' : ''}`}
+              {authenticated && <div className={`home-screen__folder-submenu${folderMenuOpensLeft ? ' home-screen__folder-submenu--left' : ''}`}
                 onMouseEnter={(event) => setFolderMenuOpensLeft(window.innerWidth - event.currentTarget.getBoundingClientRect().right < 238)}
                 onFocus={(event) => setFolderMenuOpensLeft(window.innerWidth - event.currentTarget.getBoundingClientRect().right < 238)}>
                 <button className="home-screen__card-menu-item home-screen__card-menu-item--active" type="button"
@@ -677,18 +777,27 @@ export default function App() {
                     <span style={{ color: folder.color }}>{folder.name}</span>
                   </label>)}
                 </div>
-              </div>
-              <button className="home-screen__card-menu-item home-screen__card-menu-item--active" type="button"
+              </div>}
+              {!authenticated && <>
+                {activeScope === 'recent' && <button className="home-screen__card-menu-item home-screen__card-menu-item--active"
+                  type="button" title="Убрать из Недавних" disabled={recentRemovingId === board.id}
+                  onClick={() => { void removeFromRecent(board) }}>Убрать</button>}
+                <button className="home-screen__card-menu-item" type="button" disabled>Сведения</button>
+              </>}
+              {(authenticated || board.owned) && <button className="home-screen__card-menu-item home-screen__card-menu-item--active" type="button"
                 onClick={() => {
                   setOpenBoardMenuId(null)
                   setBoardRenameError('')
                   setBoardDraft({ id: board.id, name: board.name })
-                }}>Переименовать</button>
-              {authenticated && <button className="home-screen__card-menu-item home-screen__card-menu-item--active" type="button"
+                }}>Переименовать</button>}
+              {(authenticated || board.owned) && <button className="home-screen__card-menu-item home-screen__card-menu-item--active" type="button"
                 onClick={() => { void removeBoard(board) }}>Удалить</button>}
             </div>}
           </div>
           <span className="home-screen__name">{board.name}</span>
+          {authenticated && activeScope === 'all' && <span className="home-screen__created">
+            {board.scope === 'public' ? 'Общая доска' : board.owned ? 'Личная доска администратора' : 'Личная доска гостя'}
+          </span>}
           <span className="home-screen__created">Дата создания: {new Date(board.createdAt).toLocaleDateString('ru-RU')}</span>
         </div>)}
       </div>
@@ -702,7 +811,7 @@ export default function App() {
             maxLength={MAX_BOARD_NAME_LENGTH} disabled={boardCreateSaving}
             aria-invalid={Boolean(boardCreateError)}
             onChange={(event) => { setBoardCreateError(''); setNewBoardName(event.target.value) }} />
-          <div className="home-screen__publicity-row">
+          {authenticated && <div className="home-screen__publicity-row">
             <span id="board-publicity-label">Публичность</span>
             <button className="home-screen__publicity-switch" type="button" role="switch"
               aria-labelledby="board-publicity-label" aria-checked={newBoardScope === 'public'}
@@ -710,11 +819,28 @@ export default function App() {
               onClick={() => setNewBoardScope((current) => current === 'public' ? 'mine' : 'public')}>
               <span className="home-screen__publicity-thumb" />
             </button>
-          </div>
+          </div>}
+          {!authenticated && <p className="home-screen__dialog-note">Личная доска видна вам и администраторам.
+            Доступ к ней хранится в этом браузере.</p>}
           <div className="home-screen__dialog-actions">
             <button type="button" disabled={boardCreateSaving} onClick={cancelBoardCreate}>Отмена</button>
             <button type="submit" className="home-screen__dialog-submit" disabled={boardCreateSaving}>
               {boardCreateSaving ? 'Создаю…' : 'Создать'}
+            </button>
+          </div>
+        </form>
+      </dialog>
+      <dialog ref={loginDialogRef} className="home-screen__board-dialog" aria-label="Вход администратора"
+        onCancel={(event) => { event.preventDefault(); if (!loginSaving) setLoginOpen(false) }}>
+        <form onSubmit={(event) => { event.preventDefault(); void submitLogin() }}>
+          <input ref={loginPasswordRef} type="password" autoComplete="current-password"
+            value={loginPassword} placeholder="Пароль администратора" aria-label="Пароль администратора"
+            disabled={loginSaving} onChange={(event) => { setLoginPassword(event.target.value); setLoginError('') }} />
+          {loginError && <p role="alert" className="home-screen__error">{loginError}</p>}
+          <div className="home-screen__dialog-actions">
+            <button type="button" disabled={loginSaving} onClick={() => setLoginOpen(false)}>Отмена</button>
+            <button type="submit" className="home-screen__dialog-submit" disabled={loginSaving || !loginPassword}>
+              {loginSaving ? 'Вхожу…' : 'Войти'}
             </button>
           </div>
         </form>

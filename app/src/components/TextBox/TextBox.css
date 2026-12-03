@@ -22,6 +22,10 @@
   overflow-wrap: normal;
 }
 
+.text-box--wrap .text-box__editor {
+  white-space: pre-wrap;
+}
+
 .text-box__editor:empty::before {
   color: #aaa;
   content: attr(data-placeholder);
