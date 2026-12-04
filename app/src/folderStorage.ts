@@ -1,3 +1,5 @@
+import { ensureGuestIdentity } from './demoProfile'
+
 export type BoardScope = 'mine' | 'public'
 // The scope field is retained for data created before administrator folders were unified.
 export type BoardFolder = { id: string; name: string; color: string; scope: BoardScope }
@@ -33,6 +35,7 @@ export function loadFolderState(): FolderState {
 }
 
 async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  await ensureGuestIdentity()
   const response = await fetch(path, { method, cache: method === 'GET' ? 'no-store' : 'default',
     headers: { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body) })

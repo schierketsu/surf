@@ -4,6 +4,7 @@ import type { DrawingItem } from './components/Drawing/Drawing'
 import type { StickerItem } from './components/Sticker/Sticker'
 import type { TextItem } from './components/TextBox/TextBox'
 import type { BoardImageItem } from './components/BoardImage/BoardImage'
+import { ensureGuestIdentity } from './demoProfile'
 
 export type SavedBoard = {
   id: string; version: 1; texts: TextItem[]; stickers: StickerItem[]; tables: TableItem[]
@@ -24,6 +25,7 @@ export type BoardPatch = {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  await ensureGuestIdentity()
   const response = await fetch(path, { cache: init?.method && init.method !== 'GET' ? 'default' : 'no-store',
     ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
   if (!response.ok) {

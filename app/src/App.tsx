@@ -130,8 +130,9 @@ export default function App() {
 
   useEffect(() => {
     let active = true
-    const refresh = () => { void authMe().then((status) => {
-      if (!active) return
+    let refreshSequence = 0
+    const refresh = () => { const sequence = ++refreshSequence; void authMe().then((status) => {
+      if (!active || sequence !== refreshSequence) return
       const value = status.authenticated
       setAuthReady(true)
       setAdminPasswordRequired(status.demoAdminPasswordRequired)
@@ -143,7 +144,7 @@ export default function App() {
       void (value ? migrateLegacyBoards() : Promise.resolve()).catch((error) =>
         console.error('Не удалось перенести локальные доски', error)).finally(() => void listBoards().then(setBoards))
       if (value) void refreshFolders().catch(() => setBoardError('Не удалось загрузить папки'))
-    }).catch(() => { if (active) setBoardError('Не удалось проверить вход') }) }
+    }).catch(() => { if (active && sequence === refreshSequence) setBoardError('Не удалось проверить вход') }) }
     refresh()
     window.addEventListener('focus', refresh)
     return () => { active = false; window.removeEventListener('focus', refresh) }
