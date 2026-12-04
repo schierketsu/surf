@@ -60,12 +60,14 @@ type ToolPanelProps = {
   onTableToolChange: (size: TableSize | null) => void
   onDocumentFile: (file: File, mode: DocumentImportMode) => Promise<void>
   onNavigationModeChange: (mode: NavigationMode) => void
+  displayNavigationMode: NavigationMode
+  temporaryNavigationMode: boolean
   resetToCursorToken: number
   boardScale: number
 }
 
 export default function ToolPanel({ onTextToolChange, onStickerToolChange, onDrawingToolChange, onTableToolChange, onDocumentFile,
-  onNavigationModeChange, resetToCursorToken, boardScale }: ToolPanelProps) {
+  onNavigationModeChange, displayNavigationMode, temporaryNavigationMode, resetToCursorToken, boardScale }: ToolPanelProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const pdfInputRef = useRef<HTMLInputElement>(null)
   const pdfModeRef = useRef<DocumentImportMode>('split')
@@ -152,11 +154,12 @@ export default function ToolPanel({ onTextToolChange, onStickerToolChange, onDra
         className="tool-panel__navigation"
         type="button"
         role="switch"
-        aria-checked={navigationMode === 'hand'}
+        aria-checked={displayNavigationMode === 'hand'}
         aria-label="Режим ладони"
-        title={activeTool === 'drawing' ? 'Выйти из рисования и включить курсор (V)'
+        title={temporaryNavigationMode ? `Временный режим ${displayNavigationMode === 'hand' ? 'ладони' : 'курсора'} (Alt)`
+          : activeTool === 'drawing' ? 'Выйти из рисования и включить курсор (V)'
           : navigationMode === 'cursor' ? 'Включить ладонь (V)' : 'Включить курсор (V)'}
-        data-mode={activeTool === 'drawing' ? 'drawing' : navigationMode}
+        data-mode={activeTool === 'drawing' && !temporaryNavigationMode ? 'drawing' : displayNavigationMode}
         onClick={toggleNavigationMode}
       >
         <span className="tool-panel__navigation-slot">

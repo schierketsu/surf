@@ -311,4 +311,11 @@ h6 {
   border-radius: 5px; color: #fff; white-space: nowrap; font: 14px/1.2 'Doska', Arial, sans-serif; }
 .board--loading { display: grid; place-content: center; gap: 12px; text-align: center; }
 .board--loading button { justify-self: center; padding: 8px 14px; border: 0; border-radius: 8px; background: #fff; cursor: pointer; }
+.board-access-error { display: grid; justify-items: center; gap: 20px; padding: 28px;
+  border-radius: 16px; background: #fff; box-shadow: var(--control-shadow); }
+.board-access-error p { margin: 0; color: var(--text); font-size: 18px; }
+.board-access-error a { padding: 10px 16px; border-radius: 8px; background: #0057ff;
+  color: #fff; text-decoration: none; }
+.board-access-error a:hover { background: #0047d6; }
+.board-access-error a:focus-visible { outline: 2px solid #0057ff; outline-offset: 3px; }
 

@@ -275,9 +275,15 @@
 .home-screen__sort-controls {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 10px;
   margin-left: auto;
+  max-width: 100%;
+  position: relative;
+  z-index: 6;
 }
+.home-screen__filter-wrap { position: relative; }
 
 .home-screen__actions {
   display: flex;
@@ -324,7 +330,7 @@
   border: 0;
   border-radius: 8px;
   background: #fff;
-  color: #656565;
+  color: #171717;
   font-size: 14px;
   font-family: inherit;
   line-height: 1.2;
@@ -333,6 +339,25 @@
 .home-screen__filter:hover:not(:disabled) { background: var(--control-hover); }
 .home-screen__filter:focus-visible { outline: 2px solid #0057ff; }
 .home-screen__filter:disabled { color: #9b9b9b; cursor: default; }
+.home-screen__period-control { display: inline-flex; align-items: stretch; border-radius: 8px; background: #fff; }
+.home-screen__period-control .home-screen__filter { background: transparent; }
+.home-screen__period-control[data-active="true"] .home-screen__filter { padding-right: 4px; }
+.home-screen__period-control:hover { background: var(--control-hover); }
+.home-screen__period-clear {
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  width: 30px;
+  padding: 0 8px 0 2px;
+  border: 0;
+  border-radius: 0 8px 8px 0;
+  background: transparent;
+  color: #767676;
+  cursor: pointer;
+}
+.home-screen__period-clear svg { width: 14px; height: 14px; }
+.home-screen__period-clear:hover { color: var(--text); }
+.home-screen__period-clear:focus-visible { outline: 2px solid #0057ff; outline-offset: -2px; }
 
 .home-screen__filter-arrow {
   display: inline-block;
@@ -343,6 +368,83 @@
   border-left: 1.5px solid currentColor;
   transform: rotate(225deg);
 }
+
+.home-screen__calendar,
+.home-screen__sort-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  z-index: 10;
+  border: 1px solid #e6e6e6;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 12%);
+}
+.home-screen__calendar {
+  position: fixed;
+  z-index: 1000;
+  width: 312px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 16px;
+  box-sizing: border-box;
+}
+.home-screen__calendar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.home-screen__calendar-header button {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+}
+.home-screen__calendar-header button:hover,
+.home-screen__calendar-grid button:hover,
+.home-screen__sort-menu button:hover { background: var(--control-hover); }
+.home-screen__calendar button:focus-visible,
+.home-screen__sort-menu button:focus-visible { outline: 2px solid #0057ff; outline-offset: 2px; }
+.home-screen__calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.home-screen__calendar-weekday { padding: 7px 0; color: #929292; font-size: 12px; text-align: center; }
+.home-screen__calendar-grid button {
+  height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.home-screen__calendar-grid button[data-in-range="true"] { background: #eaf1ff; }
+.home-screen__calendar-grid button[data-today="true"] { box-shadow: inset 0 0 0 1px #9b9b9b; }
+.home-screen__calendar-grid button[aria-pressed="true"] { background: #0057ff; color: #fff; }
+.home-screen__sort-menu { right: 0; display: grid; gap: 4px; min-width: 100%; padding: 4px; }
+.home-screen__sort-menu button {
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.home-screen__sort-menu button[aria-pressed="true"] { background: #e5e9ef; color: var(--text); }
 
 .home-screen__grid {
   display: grid;

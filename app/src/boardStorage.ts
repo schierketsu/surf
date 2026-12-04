@@ -12,8 +12,8 @@ export type SavedBoard = {
 }
 export type ObjectMeta = { createdBy: string; createdAt: string; updatedBy: string; updatedAt: string }
 export type BoardSummary = { id: string; name: string; createdAt: string; updatedAt: string; preview: string;
-  scope: 'mine' | 'public'; owned: boolean; favorite: boolean; lastOpenedAt: string | null }
-export type Participant = { id: string; name: string; color: string; role: 'guest' | 'admin'; online: boolean }
+  scope: 'mine' | 'public'; ownerName: string | null; owned: boolean; favorite: boolean; lastOpenedAt: string | null }
+export type Participant = { id: string; name: string; color: string; role: 'guest' | 'admin'; online: boolean; owner: boolean }
 export type ObjectKind = 'texts' | 'stickers' | 'tables' | 'drawings' | 'images' | 'arrows'
 export const OBJECT_KINDS: ObjectKind[] = ['texts', 'stickers', 'tables', 'drawings', 'images', 'arrows']
 export type BoardPatch = {

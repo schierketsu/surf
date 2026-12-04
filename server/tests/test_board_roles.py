@@ -4,7 +4,8 @@ from unittest.mock import patch
 
 import httpx
 
-from app import app, board_summary, board_visible, profile_name
+from app import app
+from core import board_summary, board_visible, profile_name
 
 
 class BoardRoleTests(unittest.IsolatedAsyncioTestCase):
@@ -13,7 +14,7 @@ class BoardRoleTests(unittest.IsolatedAsyncioTestCase):
             guest = (await client.get("/api/auth/me")).json()
             self.assertRegex(guest["name"], r"^[A-Za-z0-9_-]{8}$")
             self.assertEqual(guest["role"], "guest")
-            with patch("app.ADMIN_PASSWORD", ""):
+            with patch("auth_routes.ADMIN_PASSWORD", ""):
                 admin = (await client.post("/api/auth/login")).json()
             self.assertEqual(admin["name"], guest["name"])
             self.assertEqual(admin["role"], "admin")
@@ -50,7 +51,7 @@ class BoardRoleTests(unittest.IsolatedAsyncioTestCase):
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 await client.get("/api/auth/me")
-                with patch("app.ADMIN_PASSWORD", ""):
+                with patch("auth_routes.ADMIN_PASSWORD", ""):
                     await client.post("/api/auth/login")
                 response = await client.get("/api/boards")
                 self.assertEqual(response.status_code, 200)
@@ -62,15 +63,28 @@ class BoardRoleTests(unittest.IsolatedAsyncioTestCase):
         from datetime import datetime, timezone
         row = {"id": "old", "name": "Old", "created_at": datetime.now(timezone.utc),
                "updated_at": datetime.now(timezone.utc), "content": {"preview": ""}, "owner_id": "admin"}
-        self.assertTrue(board_summary(row, "guest:browser", admin=True)["owned"])
+        summary = board_summary(row, "guest:browser", admin=True)
+        self.assertTrue(summary["owned"])
+        self.assertEqual(summary["ownerName"], "Саламон М.")
+
+    def test_guest_board_summary_uses_public_name_without_exposing_owner_cookie(self):
+        from datetime import datetime, timezone
+
+        token = "8Rqvms7J" + "x" * 35
+        row = {"id": "guest-board", "name": "Board", "created_at": datetime.now(timezone.utc),
+               "updated_at": datetime.now(timezone.utc), "content": {"preview": ""},
+               "owner_id": f"guest:{token}"}
+        summary = board_summary(row, "guest:another-browser", admin=True)
+        self.assertEqual(summary["ownerName"], "8Rqvms7J")
+        self.assertNotIn(token, str(summary))
 
     async def test_demo_admin_password_is_optional(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            with patch("app.ADMIN_PASSWORD", ""):
+            with patch("auth_routes.ADMIN_PASSWORD", ""):
                 status = (await client.get("/api/auth/me")).json()
                 self.assertFalse(status["demoAdminPasswordRequired"])
                 self.assertEqual((await client.post("/api/auth/login")).status_code, 200)
-            with patch("app.ADMIN_PASSWORD", "correct"):
+            with patch("auth_routes.ADMIN_PASSWORD", "correct"):
                 self.assertTrue((await client.get("/api/auth/me")).json()["demoAdminPasswordRequired"])
                 self.assertEqual((await client.post("/api/auth/login", json={"password": "wrong"})).status_code, 401)
                 self.assertEqual((await client.post("/api/auth/login", json={"password": "correct"})).status_code, 200)
@@ -78,8 +92,10 @@ class BoardRoleTests(unittest.IsolatedAsyncioTestCase):
     async def test_guest_cannot_create_shared_board_or_read_folders(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             shared = await client.post("/api/boards", json={"name": "Shared", "scope": "public"})
+            tagged_private = await client.post("/api/boards", json={"name": "Private", "scope": "mine", "folderId": "folder"})
             folders = await client.get("/api/folders")
         self.assertEqual(shared.status_code, 403)
+        self.assertEqual(tagged_private.status_code, 403)
         self.assertEqual(folders.status_code, 403)
 
     async def test_five_board_limit_is_checked_on_server(self):

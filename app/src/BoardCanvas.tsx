@@ -333,6 +333,26 @@ function coverScale(width: number, height: number) {
   return Math.max(width / BOARD_WIDTH, height / BOARD_HEIGHT)
 }
 
+function initialBoardCenter(board: SavedBoard | null): Point {
+  if (!board) return { x: BOARD_WIDTH / 2, y: BOARD_HEIGHT / 2 }
+  const boxes = [
+    ...board.texts, ...board.stickers, ...board.drawings, ...board.images,
+    ...board.tables.map((table) => ({ x: table.x, y: table.y,
+      width: tableWidth(table), height: tableHeight(table) })),
+    ...board.arrows.flatMap((arrow) => [arrow.tail, arrow.head, arrow.bend]
+      .map((point) => ({ x: point.x, y: point.y, width: 0, height: 0 }))),
+  ]
+  if (!boxes.length) return { x: BOARD_WIDTH / 2, y: BOARD_HEIGHT / 2 }
+  let left = Infinity; let right = -Infinity; let top = Infinity; let bottom = -Infinity
+  for (const item of boxes) {
+    left = Math.min(left, item.x)
+    right = Math.max(right, item.x + item.width)
+    top = Math.min(top, item.y)
+    bottom = Math.max(bottom, item.y + item.height)
+  }
+  return { x: (left + right) / 2, y: (top + bottom) / 2 }
+}
+
 function smoothstep(start: number, end: number, value: number) {
   const t = Math.max(0, Math.min(1, (value - start) / (end - start)))
   return t * t * (3 - 2 * t)
@@ -437,9 +457,10 @@ function moveArrowBend(arrow: Arrow, point: Point, index = 1, texts: Connectable
     bendOffset: bendOffsetFor(arrow.tail, arrow.head, point, texts), bendEdited: true }
 }
 
-export default function BoardCanvas({ boardId, saveRef }: {
+export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
   boardId: string
   saveRef: { current: (() => Promise<string>) | null }
+  onAccessDenied?: () => void
 }) {
   const boardRef = useRef<HTMLElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -454,6 +475,8 @@ export default function BoardCanvas({ boardId, saveRef }: {
   const tableModeRef = useRef<TableSize | null>(null)
   const drawingModeRef = useRef<DrawingStyle | null>(null)
   const navigationModeRef = useRef<NavigationMode>('cursor')
+  const persistentNavigationModeRef = useRef<NavigationMode>('cursor')
+  const altHeldRef = useRef(false)
   const textsRef = useRef<TextItem[]>([])
   const stickersRef = useRef<StickerItem[]>([])
   const tablesRef = useRef<TableItem[]>([])
@@ -503,6 +526,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
   const [navigationMode, setNavigationMode] = useState<NavigationMode>('cursor')
+  const [altHeld, setAltHeld] = useState(false)
   const [resetToCursorToken, setResetToCursorToken] = useState(0)
   const [selectionRect, setSelectionRect] = useState<SelectionRect | null>(null)
   const [boardContextMenu, setBoardContextMenu] = useState<BoardContextMenu | null>(null)
@@ -513,6 +537,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   const [arrowPointer, setArrowPointer] = useState<Point | null>(null)
   const [snapAnchor, setSnapAnchor] = useState<Anchor | null>(null)
   const [loaded, setLoaded] = useState(false)
+  const [loadAccessDenied, setLoadAccessDenied] = useState(false)
   const [participants, setParticipants] = useState<Participant[]>([])
   const [participantsPanelOpen, setParticipantsPanelOpen] = useState(false)
   const [participantQuery, setParticipantQuery] = useState('')
@@ -544,6 +569,38 @@ export default function BoardCanvas({ boardId, saveRef }: {
     const timer = window.setTimeout(() => setSyncError((current) => current === syncError ? '' : current), 5000)
     return () => window.clearTimeout(timer)
   }, [syncError])
+
+  useEffect(() => {
+    const setTemporaryMode = (held: boolean) => {
+      if (altHeldRef.current === held) return
+      altHeldRef.current = held
+      setAltHeld(held)
+      const base = persistentNavigationModeRef.current
+      const mode = held ? (base === 'cursor' ? 'hand' : 'cursor') : base
+      navigationModeRef.current = mode
+      setNavigationMode(mode)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Alt' || event.repeat || event.ctrlKey || event.metaKey || event.shiftKey) return
+      const target = event.target
+      if (target instanceof HTMLElement && (target.isContentEditable
+        || target.closest('input, textarea, select, [contenteditable="true"]'))) return
+      event.preventDefault()
+      setTemporaryMode(true)
+    }
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') setTemporaryMode(false)
+    }
+    const onBlur = () => setTemporaryMode(false)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [])
 
   useEffect(() => {
     if (!participantsPanelOpen) return
@@ -686,8 +743,16 @@ export default function BoardCanvas({ boardId, saveRef }: {
       revisionRef.current = revision
       displayBoard(board)
       setLoaded(true)
-    }).catch((error) => { console.error('Не удалось загрузить доску', error)
-      if (!cancelled) setSyncError('Не удалось загрузить доску. Проверьте соединение с сервером.') })
+    }).catch((error) => {
+      if (cancelled) return
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+        setLoadAccessDenied(true)
+        onAccessDenied?.()
+        return
+      }
+      console.error('Не удалось загрузить доску', error)
+      setSyncError('Не удалось загрузить доску. Проверьте соединение с сервером.')
+    })
     return () => { cancelled = true; disposedRef.current = true; writeGenerationRef.current += 1 }
   }, [boardId])
 
@@ -2035,7 +2100,8 @@ export default function BoardCanvas({ boardId, saveRef }: {
     const onCopy = (event: ClipboardEvent) => {
       const readOnlyTableCell = event.target instanceof HTMLTextAreaElement
         && event.target.classList.contains('board-table__cell') && event.target.readOnly
-      if (event.defaultPrevented || (editableTarget(event.target) && !readOnlyTableCell) || navigationMode !== 'cursor') return
+      if (event.defaultPrevented || (editableTarget(event.target) && !readOnlyTableCell)
+        || (navigationModeRef.current !== 'cursor' && !altHeldRef.current)) return
       if (selectedFramePage) {
         const payload = selectedFramePageClipboard()
         if (!payload) return
@@ -2074,7 +2140,8 @@ export default function BoardCanvas({ boardId, saveRef }: {
     const onPaste = (event: ClipboardEvent) => {
       const readOnlyTableCell = event.target instanceof HTMLTextAreaElement
         && event.target.classList.contains('board-table__cell') && event.target.readOnly
-      if (event.defaultPrevented || (editableTarget(event.target) && !readOnlyTableCell) || navigationMode !== 'cursor') return
+      if (event.defaultPrevented || (editableTarget(event.target) && !readOnlyTableCell)
+        || (navigationModeRef.current !== 'cursor' && !altHeldRef.current)) return
       const framePageValue = event.clipboardData?.getData(FRAME_PAGE_CLIPBOARD_TYPE)
         || event.clipboardData?.getData('text/plain')
       const framePage = framePageValue ? parseFramePageClipboard(framePageValue) : null
@@ -2150,7 +2217,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
 
   useEffect(() => {
     const ids = multiSelectedIds.length ? multiSelectedIds : selectedId ? [selectedId] : []
-    if (!ids.length || navigationMode !== 'cursor') return
+    if (!ids.length || (navigationMode !== 'cursor' && !altHeld)) return
 
     const onDelete = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && multiSelectedIds.length) {
@@ -2169,7 +2236,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
 
     window.addEventListener('keydown', onDelete)
     return () => window.removeEventListener('keydown', onDelete)
-  }, [selectedId, multiSelectedIds, navigationMode])
+  }, [selectedId, multiSelectedIds, navigationMode, altHeld])
 
   useEffect(() => {
     if (!selectedArrowId) return
@@ -2187,7 +2254,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }, [selectedArrowId])
 
   useEffect(() => {
-    if (!selectedStickerId || navigationMode !== 'cursor') return
+    if (!selectedStickerId || (navigationMode !== 'cursor' && !altHeld)) return
     const onStickerKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { setSelectedStickerId(null); return }
       if (event.key !== 'Delete' || event.defaultPrevented) return
@@ -2196,10 +2263,10 @@ export default function BoardCanvas({ boardId, saveRef }: {
     }
     window.addEventListener('keydown', onStickerKey)
     return () => window.removeEventListener('keydown', onStickerKey)
-  }, [selectedStickerId, navigationMode])
+  }, [selectedStickerId, navigationMode, altHeld])
 
   useEffect(() => {
-    if (!selectedDrawingId || navigationMode !== 'cursor') return
+    if (!selectedDrawingId || (navigationMode !== 'cursor' && !altHeld)) return
     const onDrawingKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { setSelectedDrawingId(null); return }
       if (event.key !== 'Delete' || event.defaultPrevented) return
@@ -2211,10 +2278,10 @@ export default function BoardCanvas({ boardId, saveRef }: {
     }
     window.addEventListener('keydown', onDrawingKey)
     return () => window.removeEventListener('keydown', onDrawingKey)
-  }, [selectedDrawingId, navigationMode])
+  }, [selectedDrawingId, navigationMode, altHeld])
 
   useEffect(() => {
-    if (!selectedImageId || navigationMode !== 'cursor') return
+    if (!selectedImageId || (navigationMode !== 'cursor' && !altHeld)) return
     const onImageKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         if (selectedFramePage) setSelectedFramePage(null)
@@ -2234,10 +2301,10 @@ export default function BoardCanvas({ boardId, saveRef }: {
     }
     window.addEventListener('keydown', onImageKey)
     return () => window.removeEventListener('keydown', onImageKey)
-  }, [selectedImageId, selectedFramePage, navigationMode])
+  }, [selectedImageId, selectedFramePage, navigationMode, altHeld])
 
   useEffect(() => {
-    if (!selectedTableId || navigationMode !== 'cursor') return
+    if (!selectedTableId || (navigationMode !== 'cursor' && !altHeld)) return
     const onTableKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { setSelectedTableId(null); return }
       if (event.key !== 'Delete' || event.defaultPrevented) return
@@ -2256,7 +2323,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
     }
     window.addEventListener('keydown', onTableKey)
     return () => window.removeEventListener('keydown', onTableKey)
-  }, [selectedTableId, selectedTableCells, selectedTableLine, tables, navigationMode])
+  }, [selectedTableId, selectedTableCells, selectedTableLine, tables, navigationMode, altHeld])
 
   useEffect(() => { if (!selectedTableId) setSelectedTableLine(null) }, [selectedTableId])
 
@@ -2267,7 +2334,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   }, [selectedTableId, selectedTableCells.length])
 
   useEffect(() => {
-    if (!selectedLayerIds.length || navigationMode !== 'cursor') return
+    if (!selectedLayerIds.length || (navigationMode !== 'cursor' && !altHeld)) return
     const onLayerKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.shiftKey) return
       const target = event.target
@@ -2281,7 +2348,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
     }
     window.addEventListener('keydown', onLayerKey)
     return () => window.removeEventListener('keydown', onLayerKey)
-  }, [selectedLayerIds, navigationMode, allObjectIds])
+  }, [selectedLayerIds, navigationMode, altHeld, allObjectIds])
 
   useEffect(() => {
     if (editingStickerId && editingStickerId !== selectedStickerId) {
@@ -2453,10 +2520,11 @@ export default function BoardCanvas({ boardId, saveRef }: {
       const view = viewRef.current
       if (!view) {
         const scale = Math.max(1, coverScale(width, height))
+        const center = initialBoardCenter(currentBoardRef.current)
         applyView(keepBoardInView({
           scale,
-          x: (width - BOARD_WIDTH * scale) / 2,
-          y: (height - BOARD_HEIGHT * scale) / 2,
+          x: width / 2 - center.x * scale,
+          y: height / 2 - center.y * scale,
         }, width, height))
       } else {
         const centerX = previousSize.width ? (previousSize.width / 2 - view.x) / view.scale : BOARD_WIDTH / 2
@@ -2897,8 +2965,13 @@ export default function BoardCanvas({ boardId, saveRef }: {
   const filteredParticipants = panelParticipants.filter((participant) => participant.name
     .toLocaleLowerCase('ru-RU').includes(normalizedParticipantQuery))
 
-  if (!loaded) return <main className="board board--loading" role="status">
-    {syncError
+  if (!loaded) return <main className="board board--loading" role={loadAccessDenied || syncError ? undefined : 'status'}>
+    {loadAccessDenied
+      ? <div className="board-access-error" role="alert">
+          <p>У вас нет доступа к этой доске</p>
+          <a href="/">Вернуться к списку досок</a>
+        </div>
+      : syncError
       ? <div className="board-sync-error board-sync-error--loading" role="alert">
           {syncError}
           <button type="button" onClick={() => window.location.reload()}>Повторить</button>
@@ -2907,7 +2980,7 @@ export default function BoardCanvas({ boardId, saveRef }: {
   </main>
 
   return (
-    <main ref={boardRef} className={`board${navigationMode === 'hand' ? ' board--hand' : ' board--cursor'}${drawingStyle ? ' board--drawing' : ''}`} aria-label="Поле доски 3840 на 2160 пикселей"
+    <main ref={boardRef} className={`board${navigationMode === 'hand' ? ' board--hand' : ' board--cursor'}${drawingStyle ? ' board--drawing' : ''}`} aria-label={`Поле доски ${BOARD_WIDTH} на ${BOARD_HEIGHT} пикселей`}
       onPointerDownCapture={(event) => {
         const objectId = (event.target as Element).closest?.('[data-board-object-id]')?.getAttribute('data-board-object-id')
         if (objectId && lockedByOther(objectId)) { event.preventDefault(); event.stopPropagation() }
@@ -3215,9 +3288,13 @@ export default function BoardCanvas({ boardId, saveRef }: {
           </dl>
         </section>
       </div>}
-      <ToolPanel resetToCursorToken={resetToCursorToken} boardScale={viewState?.scale ?? 1} onDocumentFile={addDocumentFile} onNavigationModeChange={(mode) => {
-        navigationModeRef.current = mode
-        setNavigationMode(mode)
+      <ToolPanel resetToCursorToken={resetToCursorToken} boardScale={viewState?.scale ?? 1}
+        displayNavigationMode={navigationMode} temporaryNavigationMode={altHeld}
+        onDocumentFile={addDocumentFile} onNavigationModeChange={(mode) => {
+        persistentNavigationModeRef.current = mode
+        const effectiveMode = altHeldRef.current ? (mode === 'cursor' ? 'hand' : 'cursor') : mode
+        navigationModeRef.current = effectiveMode
+        setNavigationMode(effectiveMode)
         if (mode === 'hand') {
           setSelectedTableId(null)
           setSelectedImageId(null)
@@ -3349,7 +3426,8 @@ export default function BoardCanvas({ boardId, saveRef }: {
             </span>
             <span className="board-participants-panel__details">
               <span className="board-participants-panel__name">{participant.name}</span>
-              <span className="board-participants-panel__role">{participant.role === 'admin' ? 'Администратор' : 'Гость'}</span>
+              <span className="board-participants-panel__role">{participant.owner ? 'Владелец'
+                : participant.role === 'admin' ? 'Администратор' : 'Гость'}</span>
             </span>
             {participant.id === selfIdRef.current && <span className="board-participants-panel__self">Вы</span>}
           </li>)}

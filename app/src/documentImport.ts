@@ -53,6 +53,7 @@ export class DocumentPageLimitError extends Error {
 export function pageLayout(sizes: PageSize[], center: Point): PagePosition[] {
   const maxWidth = Math.max(...sizes.map((page) => page.width))
   const maxHeight = Math.max(...sizes.map((page) => page.height))
+  const preferredRows = sizes.length >= COMPACT_PAGE_THRESHOLD ? 2 : 1
   let best = { columns: 1, rows: sizes.length, scale: 0 }
   for (let columns = 1; columns <= sizes.length; columns += 1) {
     const rows = Math.ceil(sizes.length / columns)
@@ -60,7 +61,11 @@ export function pageLayout(sizes: PageSize[], center: Point): PagePosition[] {
     const cellHeight = (BOARD_HEIGHT - 2 * MARGIN - (rows - 1) * GAP) / rows
     const scale = Math.min(MAX_PAGE_WIDTH / maxWidth, MAX_PAGE_HEIGHT / maxHeight,
       cellWidth / maxWidth, cellHeight / maxHeight)
-    if (scale > best.scale) best = { columns, rows, scale }
+    // At the same page size, keep larger presentations in two rows instead of a tall column.
+    if (scale > best.scale + 1e-9 || (Math.abs(scale - best.scale) <= 1e-9
+      && Math.abs(rows - preferredRows) < Math.abs(best.rows - preferredRows))) {
+      best = { columns, rows, scale }
+    }
   }
   const displayScale = best.scale * (sizes.length >= COMPACT_PAGE_THRESHOLD ? COMPACT_PAGE_SCALE : 1)
   const displayGap = GAP * (sizes.length >= COMPACT_PAGE_THRESHOLD ? COMPACT_PAGE_SCALE : 1)

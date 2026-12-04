@@ -3,8 +3,10 @@ import asyncio
 
 from fastapi import HTTPException
 
-from app import (BoardPatch, PARTICIPANT_COLORS, app, apply_patch, check_patch_locks,
-                 empty_content, participant_color, set_selection, stamp_object_meta)
+from app import app
+from core import (BoardPatch, PARTICIPANT_COLORS, apply_patch, check_patch_locks,
+                  empty_content, participant_color, stamp_object_meta)
+from presence import set_selection
 
 
 class PatchTests(unittest.TestCase):

@@ -47,7 +47,10 @@ export default function TemplateControl({ name, boardId, onReturn }: { name: str
         <img src={menuIcon} alt="" aria-hidden="true" />
       </button>
       <span className="template-control__label">{name}</span>
-      {showShortcutHint && <span className="template-control__shortcut-hint">переключение режимов V</span>}
+      {showShortcutHint && <div className="template-control__shortcut-hint">
+        <span>переключение режимов V</span>
+        <span>временное переключение режима alt</span>
+      </div>}
       {open && <div id="template-control-menu" className="template-control__menu" role="menu">
         <button className="template-control__menu-item" type="button" role="menuitem"
           onClick={() => { setOpen(false); onReturn() }}>Вернуться</button>

@@ -1,4 +1,5 @@
 export type BoardScope = 'mine' | 'public'
+// The scope field is retained for data created before administrator folders were unified.
 export type BoardFolder = { id: string; name: string; color: string; scope: BoardScope }
 
 export type FolderState = {
@@ -31,15 +32,6 @@ export function loadFolderState(): FolderState {
   }
 }
 
-export function saveFolderState(state: FolderState) {
-  const folders = state.folders.filter((folder) => folder.scope === 'mine')
-  const ids = new Set(folders.map((folder) => folder.id))
-  const boardFolders = Object.fromEntries(Object.entries(state.boardFolders).map(([boardId, folderIds]) =>
-    [boardId, folderIds.filter((id) => ids.has(id))]))
-  try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ folders, boardFolders })) }
-  catch (error) { console.error('Не удалось сохранить папки', error) }
-}
-
 async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(path, { method, cache: method === 'GET' ? 'no-store' : 'default',
     headers: { 'Content-Type': 'application/json' },
@@ -48,18 +40,22 @@ async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> 
   return response.status === 204 ? undefined as T : response.json() as Promise<T>
 }
 
-export const listPublicFolders = () => api<FolderState>('/api/folders')
-export const createPublicFolder = (name: string, color: string) =>
+export const listFolders = () => api<FolderState>('/api/folders')
+export const createFolder = (name: string, color: string) =>
   api<BoardFolder>('/api/folders', 'POST', { name, color })
-export const editPublicFolder = (id: string, name: string, color: string) =>
+export const editFolder = (id: string, name: string, color: string) =>
   api<BoardFolder>(`/api/folders/${encodeURIComponent(id)}`, 'PATCH', { name, color })
-export const deletePublicFolder = (id: string) => api<void>(`/api/folders/${encodeURIComponent(id)}`, 'DELETE')
-export const togglePublicBoardFolder = (boardId: string, folderId: string) =>
+export const deleteFolder = (id: string) => api<void>(`/api/folders/${encodeURIComponent(id)}`, 'DELETE')
+export const toggleBoardFolder = (boardId: string, folderId: string) =>
   api<{ assigned: boolean }>(`/api/boards/${encodeURIComponent(boardId)}/folders/${encodeURIComponent(folderId)}`, 'POST')
 export const importLegacyPublicFolders = (state: FolderState) =>
   api<{ imported: boolean }>('/api/folders/import-legacy', 'POST', {
     folders: state.folders.filter((folder) => folder.scope === 'public'), boardFolders: state.boardFolders,
   })
-export function publicFoldersSocket() {
+export const importLegacyPersonalFolders = (state: FolderState) =>
+  api<{ imported: boolean }>('/api/folders/import-personal', 'POST', {
+    folders: state.folders.filter((folder) => folder.scope === 'mine'), boardFolders: state.boardFolders,
+  })
+export function foldersSocket() {
   return new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/folders/ws`)
 }

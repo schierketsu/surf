@@ -31,7 +31,7 @@ class ConversionTests(unittest.IsolatedAsyncioTestCase):
 
         for filename, content in (("report.docx", b"PK\x03\x04word"), ("slides.pptx", b"PK\x03\x04slides")):
             converter = httpx.AsyncClient(transport=httpx.MockTransport(converted))
-            with patch("app.httpx.AsyncClient", return_value=converter):
+            with patch("documents.httpx.AsyncClient", return_value=converter):
                 result = await self.client.post("/api/documents/convert", files={"file": (filename, content)})
             self.assertEqual(result.status_code, 200)
             self.assertEqual(result.headers["content-type"], "application/pdf")
@@ -42,7 +42,7 @@ class ConversionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reports_failed_conversion(self):
         converter = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(400)))
-        with patch("app.httpx.AsyncClient", return_value=converter):
+        with patch("documents.httpx.AsyncClient", return_value=converter):
             result = await self.client.post("/api/documents/convert", files={"file": ("bad.docx", b"PK\x03\x04bad")})
         self.assertEqual(result.status_code, 422)
 
@@ -63,7 +63,7 @@ class ConversionTests(unittest.IsolatedAsyncioTestCase):
                                   content=b"%PDF-1.7\nconverted" if len(requests) == 2 else b"")
 
         converter = httpx.AsyncClient(transport=httpx.MockTransport(converted))
-        with patch("app.httpx.AsyncClient", return_value=converter):
+        with patch("documents.httpx.AsyncClient", return_value=converter):
             result = await self.client.post("/api/documents/convert",
                                             files={"file": ("slides.pptx", presentation.getvalue())})
         self.assertEqual(result.status_code, 200)

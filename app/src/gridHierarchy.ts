@@ -1,7 +1,7 @@
-export const BOARD_WIDTH = 3840
-export const BOARD_HEIGHT = 2160
+export const BOARD_WIDTH = 7680
+export const BOARD_HEIGHT = 4320
 
-// 6000 / 5^2 = 240: a 48 px mini square becomes the next level's major square.
+// Repeat 6000 px tiles across the board. At level 2, each 240 px major square has 48 px mini squares.
 const ROOT_SIZE = 6000
 const BASE_LEVEL = 2
 const MAX_LEVEL = 5
@@ -45,5 +45,9 @@ export function visitVisibleCells(bounds: WorldRect, targetLevel: number, visit:
     }
   }
 
-  walk(0, 0, ROOT_SIZE, 0)
+  for (let y = Math.floor(bounds.top / ROOT_SIZE) * ROOT_SIZE; y < bounds.bottom; y += ROOT_SIZE) {
+    for (let x = Math.floor(bounds.left / ROOT_SIZE) * ROOT_SIZE; x < bounds.right; x += ROOT_SIZE) {
+      walk(x, y, ROOT_SIZE, 0)
+    }
+  }
 }

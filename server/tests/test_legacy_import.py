@@ -3,7 +3,8 @@ from contextlib import asynccontextmanager
 
 import httpx
 
-from app import app, empty_content
+from app import app
+from core import empty_content
 
 
 class LegacyImportTests(unittest.IsolatedAsyncioTestCase):
