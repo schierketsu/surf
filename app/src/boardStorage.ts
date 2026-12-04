@@ -8,27 +8,33 @@ import type { BoardImageItem } from './components/BoardImage/BoardImage'
 export type SavedBoard = {
   id: string; version: 1; texts: TextItem[]; stickers: StickerItem[]; tables: TableItem[]
   drawings: DrawingItem[]; images: BoardImageItem[]; arrows: Arrow[]; layerOrder: string[]; preview: string
+  objectMeta?: Record<string, ObjectMeta>
 }
-export type BoardSummary = { id: string; name: string; createdAt: string; updatedAt: string; preview: string; scope: 'mine' | 'public' }
-export type Participant = { id: string; name: string; color: string }
+export type ObjectMeta = { createdBy: string; createdAt: string; updatedBy: string; updatedAt: string }
+export type BoardSummary = { id: string; name: string; createdAt: string; updatedAt: string; preview: string;
+  scope: 'mine' | 'public'; owned: boolean; favorite: boolean; lastOpenedAt: string | null }
+export type Participant = { id: string; name: string; color: string; role: 'guest' | 'admin'; online: boolean }
 export type ObjectKind = 'texts' | 'stickers' | 'tables' | 'drawings' | 'images' | 'arrows'
 export const OBJECT_KINDS: ObjectKind[] = ['texts', 'stickers', 'tables', 'drawings', 'images', 'arrows']
 export type BoardPatch = {
   changes: Partial<{ [K in ObjectKind]: SavedBoard[K] }>
   removed: Partial<Record<ObjectKind, string[]>>
-  layerOrder?: string[]; preview?: string
+  layerOrder?: string[]; preview?: string; objectMeta?: Record<string, ObjectMeta | null>
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { cache: init?.method && init.method !== 'GET' ? 'default' : 'no-store',
     ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
-  if (!response.ok) throw new ApiError(response.status)
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: unknown } | null
+    throw new ApiError(response.status, typeof body?.detail === 'string' ? body.detail : undefined)
+  }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
 }
 export class ApiError extends Error {
-  constructor(readonly status: number) {
-    super(`Сервер вернул ${status}`)
+  constructor(readonly status: number, detail?: string) {
+    super(detail ?? `Сервер вернул ${status}`)
   }
 }
 export const listBoards = () => request<BoardSummary[]>('/api/boards')
@@ -38,6 +44,12 @@ export const renameBoard = (id: string, name: string) => request<BoardSummary>(`
   method: 'PATCH', body: JSON.stringify({ name }),
 })
 export const deleteBoard = (id: string) => request<void>(`/api/boards/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export const setBoardFavorite = (id: string, favorite: boolean) =>
+  request<{ favorite: boolean }>(`/api/boards/${encodeURIComponent(id)}/favorite`, {
+    method: 'PUT', body: JSON.stringify({ favorite }),
+  })
+export const removeBoardFromRecent = (id: string) =>
+  request<void>(`/api/boards/${encodeURIComponent(id)}/recent`, { method: 'DELETE' })
 export const loadBoard = (id: string) => request<{ content: SavedBoard; revision: number }>(`/api/boards/${encodeURIComponent(id)}`)
 export async function migrateLegacyBoards() {
   const open = indexedDB.open('doska-boards', 1)
@@ -68,6 +80,9 @@ export async function migrateLegacyBoards() {
 }
 export const sendBoardPatch = (id: string, patch: BoardPatch, sessionToken: string) => request<{ revision: number }>(
   `/api/boards/${encodeURIComponent(id)}/patch`, { method: 'POST', body: JSON.stringify(patch),
+    headers: { 'X-Board-Session': sessionToken } })
+export const updateBoardProfile = (id: string, sessionToken: string) => request<{ role: Participant['role'] }>(
+  `/api/boards/${encodeURIComponent(id)}/profile`, { method: 'POST',
     headers: { 'X-Board-Session': sessionToken } })
 export function boardSocket(id: string): WebSocket {
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -102,5 +117,12 @@ export function applyBoardPatch(board: SavedBoard, patch: BoardPatch): SavedBoar
   }
   if (patch.layerOrder) next.layerOrder = patch.layerOrder
   if (patch.preview !== undefined) next.preview = patch.preview
+  if (patch.objectMeta) {
+    next.objectMeta = { ...board.objectMeta }
+    for (const [id, meta] of Object.entries(patch.objectMeta)) {
+      if (meta) next.objectMeta[id] = meta
+      else delete next.objectMeta[id]
+    }
+  }
   return next
 }

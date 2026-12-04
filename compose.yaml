@@ -19,6 +19,7 @@ services:
       POSTGRES_USER: doska
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-doska-local}
       SESSION_SECRET: ${SESSION_SECRET:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       GOTENBERG_URL: http://gotenberg:3000
     ports:

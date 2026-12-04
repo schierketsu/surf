@@ -22,6 +22,19 @@
   white-space: nowrap;
 }
 
+.template-control__shortcut-hint {
+  position: fixed;
+  bottom: 16px;
+  left: 20px;
+  color: #fff;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 45%);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 .template-control__more {
   display: grid;
   place-items: center;

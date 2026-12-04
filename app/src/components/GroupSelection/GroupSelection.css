@@ -38,6 +38,16 @@
 .group-selection__handle--bottom-left { bottom: -3px; left: -3px; cursor: nesw-resize; }
 .group-selection__handle--bottom-right { right: -3px; bottom: -3px; cursor: nwse-resize; }
 
+:root:has(.board--cursor) .group-selection__handle--top-left,
+:root:has(.board--cursor) .group-selection__handle--bottom-right {
+  cursor: url('../../assets/table-cursors/table_diagonal_nwse_cursor.png') 16 16, nwse-resize !important;
+}
+
+:root:has(.board--cursor) .group-selection__handle--top-right,
+:root:has(.board--cursor) .group-selection__handle--bottom-left {
+  cursor: url('../../assets/table-cursors/table_diagonal_nesw_cursor.png') 16 16, nesw-resize !important;
+}
+
 .group-selection__drag-area {
   position: absolute;
   z-index: 1;
@@ -55,3 +65,13 @@
 .group-selection__drag-area--right { top: 10px; right: -6px; bottom: 10px; width: 12px; cursor: ew-resize; }
 .group-selection__drag-area--bottom { right: 10px; bottom: -6px; left: 10px; height: 12px; cursor: ns-resize; }
 .group-selection__drag-area--left { top: 10px; bottom: 10px; left: -6px; width: 12px; cursor: ew-resize; }
+
+:root:has(.board--cursor) .group-selection__drag-area--top,
+:root:has(.board--cursor) .group-selection__drag-area--bottom {
+  cursor: url('../../assets/table-cursors/table_row_resize_cursor.png') 16 16, ns-resize !important;
+}
+
+:root:has(.board--cursor) .group-selection__drag-area--left,
+:root:has(.board--cursor) .group-selection__drag-area--right {
+  cursor: url('../../assets/table-cursors/table_column_resize_cursor.png') 16 16, ew-resize !important;
+}

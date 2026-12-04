@@ -33,6 +33,7 @@ type Props = {
   onCopy: () => void
   onLayer: (action: LayerAction) => void
   onDelete: () => void
+  onInfo: () => void
 }
 
 const ALIGN_ICONS = { left: leftIcon, center: centerIcon, right: rightIcon }
@@ -44,7 +45,7 @@ const FORMATS = [
 
 export default function TableToolbar({ cells, selectedLine, fontSize, centerX, top, onFontSize, onChangeCells, onFormat,
   onMerge, onSplit, onDeleteLine, onCopy,
-  onLayer, onDelete }: Props) {
+  onLayer, onDelete, onInfo }: Props) {
   const rootRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   const [menu, setMenu] = useState<Menu>(null)
@@ -175,6 +176,7 @@ export default function TableToolbar({ cells, selectedLine, fontSize, centerX, t
           <img className="text-toolbar__asset-icon text-toolbar__asset-icon--more" src={moreIcon} alt="" aria-hidden="true" />
         </button>
         {menu === 'more' && <div className="text-toolbar__popover text-toolbar__popover--more" role="group" aria-label="Дополнительные действия">
+          <button className="text-toolbar__menu-item" type="button" onClick={() => { setMenu(null); onInfo() }}><span>Сведения</span></button>
           <button className="text-toolbar__menu-item" type="button" onClick={() => { onCopy(); setMenu(null) }}>
             <span>Копировать</span>
             <span className="text-toolbar__shortcut">Ctrl+C</span></button>

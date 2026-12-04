@@ -57,6 +57,7 @@ export type TextItem = {
   height: number
   baseHeight: number
   html: string
+  wrap?: boolean
   fontSize: number
   fontFamily: string
   color: string
@@ -114,14 +115,14 @@ export default function TextBox({ item, selected, groupSelected, interactive, ed
     mirror.style.position = 'fixed'
     mirror.style.left = '-10000px'
     mirror.style.top = '0'
-    mirror.style.width = 'max-content'
+    mirror.style.width = item.wrap ? `${item.width}px` : 'max-content'
     mirror.style.minHeight = '0'
     mirror.style.maxHeight = 'none'
-    mirror.style.whiteSpace = 'pre'
+    mirror.style.whiteSpace = item.wrap ? 'pre-wrap' : 'pre'
     mirror.style.overflowWrap = 'normal'
     mirror.style.visibility = 'hidden'
     document.body.appendChild(mirror)
-    const contentWidth = Math.ceil(mirror.getBoundingClientRect().width) + 4
+    const contentWidth = item.wrap ? Math.max(item.width, mirror.scrollWidth) : Math.ceil(mirror.getBoundingClientRect().width) + 4
     const contentHeight = Math.ceil(mirror.scrollHeight) + 2
     mirror.remove()
     const contentChanged = editor.innerHTML !== lastValidHtml.current
@@ -280,7 +281,7 @@ export default function TextBox({ item, selected, groupSelected, interactive, ed
 
   return (
     <div
-      className={`text-box${selected ? ' text-box--selected' : ''}`}
+      className={`text-box${selected ? ' text-box--selected' : ''}${item.wrap ? ' text-box--wrap' : ''}`}
       data-board-object-kind="text" data-board-object-id={item.id}
       style={{ left: item.x, top: item.y, width: item.width, height: item.height, opacity: item.opacity, zIndex: layer,
         backgroundColor: item.highlight, '--handle-inverse-scale': 1 / scale,

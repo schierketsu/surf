@@ -75,18 +75,40 @@ export default function Sticker({ item, selected, groupSelected, interactive, ed
     let low = MIN_FONT_SIZE
     let high = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Math.round(INITIAL_FONT_SIZE * areaScale)))
     let best = low
+    const mirror = editor.cloneNode(true) as HTMLDivElement
+    mirror.removeAttribute('contenteditable')
+    mirror.classList.remove('board-sticker__editor--empty')
+    mirror.style.position = 'fixed'
+    mirror.style.left = '-100000px'
+    mirror.style.top = '0'
+    mirror.style.display = 'block'
+    mirror.style.width = `${editor.clientWidth}px`
+    mirror.style.height = 'auto'
+    mirror.style.minHeight = '0'
+    mirror.style.overflow = 'visible'
+    mirror.style.transform = 'none'
+    mirror.style.visibility = 'hidden'
+    document.body.appendChild(mirror)
     while (low <= high) {
       const size = Math.floor((low + high) / 2)
-      editor.style.fontSize = `${size}px`
-      if (editor.scrollHeight <= editor.clientHeight + 1 && editor.scrollWidth <= editor.clientWidth + 1) {
+      mirror.style.fontSize = `${size}px`
+      if (mirror.scrollHeight <= editor.clientHeight + 1 && mirror.scrollWidth <= editor.clientWidth + 1) {
         best = size
         low = size + 1
       } else {
         high = size - 1
       }
     }
+    mirror.remove()
     editor.style.fontSize = `${best}px`
     if (item.fontSize !== best) onChange(item.id, { fontSize: best })
+  }
+
+  const commitEditorText = (editor: HTMLDivElement) => {
+    const html = hasStickerText(editor.innerHTML) ? editor.innerHTML : ''
+    editor.classList.toggle('board-sticker__editor--empty', !html)
+    onChange(item.id, { html })
+    requestAnimationFrame(fitText)
   }
 
   useLayoutEffect(() => {
@@ -94,6 +116,14 @@ export default function Sticker({ item, selected, groupSelected, interactive, ed
     if (!editor) return
     if (document.activeElement !== editor && editor.innerHTML !== item.html) editor.innerHTML = item.html
     fitText()
+  }, [item.html, item.width, item.height, item.bold, item.italic, item.underline, item.strikeThrough])
+
+  useEffect(() => {
+    let active = true
+    const remeasure = () => { if (active) fitText() }
+    document.fonts.addEventListener('loadingdone', remeasure)
+    void document.fonts.ready.then(remeasure)
+    return () => { active = false; document.fonts.removeEventListener('loadingdone', remeasure) }
   }, [item.html, item.width, item.height, item.bold, item.italic, item.underline, item.strikeThrough])
 
   useEffect(() => {
@@ -190,11 +220,28 @@ export default function Sticker({ item, selected, groupSelected, interactive, ed
         fontStyle: item.italic ? 'italic' : undefined,
         textDecoration: [item.underline && 'underline', item.strikeThrough && 'line-through'].filter(Boolean).join(' ') || undefined }}
       onPointerDown={(event) => { if (editing) event.stopPropagation() }}
-      onInput={(event) => {
-        const html = event.currentTarget.textContent?.replace(/\u00a0/g, '').trim()
-          ? event.currentTarget.innerHTML : ''
-        onChange(item.id, { html })
-        requestAnimationFrame(fitText)
+      onInput={(event) => commitEditorText(event.currentTarget)}
+      onPaste={(event) => {
+        const html = event.clipboardData.getData('text/html')
+        const text = event.clipboardData.getData('text/plain')
+          || (html ? new DOMParser().parseFromString(html, 'text/html').body.textContent ?? '' : '')
+        if (!text) return
+        event.preventDefault()
+        const editor = event.currentTarget
+        if (!document.execCommand('insertText', false, text)) {
+          const selection = window.getSelection()
+          const range = selection?.rangeCount ? selection.getRangeAt(0) : null
+          if (range && editor.contains(range.commonAncestorContainer)) {
+            range.deleteContents()
+            const inserted = document.createTextNode(text)
+            range.insertNode(inserted)
+            range.setStartAfter(inserted)
+            range.collapse(true)
+            selection?.removeAllRanges()
+            selection?.addRange(range)
+          } else editor.append(document.createTextNode(text))
+        }
+        commitEditorText(editor)
       }}
       onFocus={() => { if (interactive) onSelect(item.id) }}
       onBlur={(event) => onChange(item.id, { html: event.currentTarget.textContent?.replace(/\u00a0/g, '').trim()

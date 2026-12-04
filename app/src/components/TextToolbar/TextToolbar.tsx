@@ -91,9 +91,10 @@ type TextToolbarProps = {
   onCopy: () => void
   onLayer: (action: LayerAction) => void
   onDelete: () => void
+  onInfo: () => void
 }
 
-export default function TextToolbar({ item, items, centerX, top, activeFormatsOverride, onChange, onFormat, onColor, onCopy, onLayer, onDelete }: TextToolbarProps) {
+export default function TextToolbar({ item, items, centerX, top, activeFormatsOverride, onChange, onFormat, onColor, onCopy, onLayer, onDelete, onInfo }: TextToolbarProps) {
   const toolbarRef = useRef<HTMLDivElement>(null)
   const [menu, setMenu] = useState<Menu>(null)
   const [sizeInput, setSizeInput] = useState(String(Math.round(item.fontSize)))
@@ -328,6 +329,7 @@ export default function TextToolbar({ item, items, centerX, top, activeFormatsOv
               <span>Копировать</span><span className="text-toolbar__shortcut">Ctrl+C</span>
             </button>
             <LayerMenuItems onAction={(action) => { onLayer(action); setMenu(null) }} />
+            <button className="text-toolbar__menu-item" type="button" onClick={() => { setMenu(null); onInfo() }}><span>Сведения</span></button>
             <button className="text-toolbar__menu-item" type="button" onClick={onDelete}>
               <span>Удалить</span><span className="text-toolbar__shortcut">Delete</span>
             </button>
