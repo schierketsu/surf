@@ -1,6 +1,5 @@
 import { BOARD_HEIGHT, BOARD_WIDTH } from './gridHierarchy'
 import { type ConnectorSide, type TextItem } from './components/TextBox/TextBox'
-import arrowHeadImage from '../../assets/arrow.png'
 import HandleDot from './components/HandleDot'
 
 export type Point = { x: number; y: number }
@@ -596,16 +595,19 @@ export default function ArrowLayer({ arrows, texts, geometries, view, selectedId
       event.currentTarget.setPointerCapture(event.pointerId)
       onDrag({ kind, arrowId: selectedId!, bendIndex, startClient: { x: event.clientX, y: event.clientY }, pointerId: event.pointerId })
     }}><HandleDot kind={kind === 'bend' ? 'connector' : 'resize'} /></button>
-  const draw = (id: string, tail: Anchor, head: Anchor, color: string, interactive: boolean,
-    dash: ArrowDash, shape: ArrowShape, tailEnd: ArrowEnd, headEnd: ArrowEnd,
-    geometry: ReturnType<typeof arrowGeometry>, markerScope: string, groupSelected = false) => {
+  const draw = (id: string, tail: Anchor, color: string, interactive: boolean,
+    dash: ArrowDash, tailEnd: ArrowEnd, headEnd: ArrowEnd,
+    geometry: ReturnType<typeof arrowGeometry>, groupSelected = false) => {
     const { start, tip, end, path } = geometry
     const dashPattern = dash === 'long' ? '14 9' : dash === 'short' ? '3 6' : undefined
-    const freeMarker = shape === 'straight' || 'bendHandles' in geometry
     const tailDirection = tail.side
       ? sideDirection(tail.side, { x: end.x - start.x, y: end.y - start.y })
       : sideDirection(undefined, { x: end.x - start.x, y: end.y - start.y })
     const tailShaft = { x: start.x + tailDirection.x * 16, y: start.y + tailDirection.y * 16 }
+    const arrowTip = (point: Point, from: Point) => <path
+      d="M 0 0 L -18 -10 Q -20 -10 -19 -8 L -15 0 L -19 8 Q -20 10 -18 10 Z"
+      transform={`translate(${point.x} ${point.y}) rotate(${Math.atan2(point.y - from.y, point.x - from.x) * 180 / Math.PI})`}
+      fill={color} pointerEvents="none" />
     return <g key={id}>
       {remoteLocks[id] && <path d={`${path} L ${tip.x} ${tip.y}`} fill="none" stroke={remoteLocks[id]}
         strokeWidth={9 / view.scale} strokeLinecap="round" opacity={.8}
@@ -617,46 +619,28 @@ export default function ArrowLayer({ arrows, texts, geometries, view, selectedId
       {headEnd === 'none'
         ? <path d={`M ${end.x} ${end.y} L ${tip.x} ${tip.y}`} fill="none" stroke={color} strokeWidth={3}
           strokeLinecap="round" strokeDasharray={dashPattern} pointerEvents="none" />
-        : <path d={`M ${end.x} ${end.y} L ${tip.x} ${tip.y}`} fill="none" stroke="transparent" strokeWidth={3}
-          markerEnd={`url(#board-arrowhead-${markerScope}-${color.slice(1)}-${freeMarker ? 'free' : head.side ?? 'free'})`} pointerEvents="none" />}
-      {tailEnd === 'arrow' && <path d={`M ${tailShaft.x} ${tailShaft.y} L ${start.x} ${start.y}`}
-        fill="none" stroke="transparent" strokeWidth={3}
-        markerEnd={`url(#board-arrowhead-${markerScope}-${color.slice(1)}-${freeMarker ? 'free' : tail.side ?? 'free'})`} pointerEvents="none" />}
+        : arrowTip(tip, end)}
+      {tailEnd === 'arrow' && arrowTip(start, tailShaft)}
       {interactive && <path d={`${path} L ${tip.x} ${tip.y}`} fill="none" stroke="transparent" strokeWidth={16 / view.scale}
         style={{ pointerEvents: 'stroke', cursor: 'pointer' }} onPointerDown={(event) => {
           if (event.button === 0) { event.stopPropagation(); onSelect(id, event.ctrlKey || event.metaKey) }
         }} />}
     </g>
   }
-  const markerDefs = (scope: string, color: string) => <defs>
-    <mask id={`board-arrow-image-mask-${scope}`} maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512" style={{ maskType: 'alpha' }}>
-      <image href={arrowHeadImage} width="512" height="512" />
-    </mask>
-    {(['free', 'top', 'right', 'bottom', 'left'] as const).map((side) => <marker key={side}
-      id={`board-arrowhead-${scope}-${color.slice(1)}-${side}`} markerWidth="7" markerHeight="7" viewBox="0 0 512 512" refX="479" refY="256"
-      orient={side === 'free' ? 'auto' : side === 'top' ? '90' : side === 'right' ? '180' : side === 'bottom' ? '270' : '0'} markerUnits="strokeWidth">
-      <rect width="512" height="512" fill={color} mask={`url(#board-arrow-image-mask-${scope})`} />
-    </marker>)}
-  </defs>
   return <>
-  {arrows.map((arrow, index) => {
-    const scope = `arrow-${index}`
-    return <svg key={arrow.id} className="board-arrows" data-board-object-kind="arrow" data-board-object-id={arrow.id}
+  {arrows.map((arrow) => <svg key={arrow.id} className="board-arrows" data-board-object-kind="arrow" data-board-object-id={arrow.id}
       style={{ zIndex: layers.get(arrow.id) ?? 1 }}
       width={BOARD_WIDTH} height={BOARD_HEIGHT} viewBox={`0 0 ${BOARD_WIDTH} ${BOARD_HEIGHT}`}>
-      {markerDefs(scope, arrow.color)}
-      {draw(arrow.id, arrow.tail, arrow.head, arrow.color, !remoteLocks[arrow.id],
-        arrow.dash ?? 'solid', arrow.shape ?? 'curved', arrow.tailEnd ?? 'none', arrow.headEnd ?? 'arrow', geometries.get(arrow.id)!, scope,
+      {draw(arrow.id, arrow.tail, arrow.color, !remoteLocks[arrow.id],
+        arrow.dash ?? 'solid', arrow.tailEnd ?? 'none', arrow.headEnd ?? 'arrow', geometries.get(arrow.id)!,
         multiSelectedIds.includes(arrow.id))}
-    </svg>
-  })}
+    </svg>)}
   {preview && <svg className="board-arrows" style={{ zIndex: topLayer }}
     width={BOARD_WIDTH} height={BOARD_HEIGHT} viewBox={`0 0 ${BOARD_WIDTH} ${BOARD_HEIGHT}`}>
-    {markerDefs('preview', '#272727')}
-    {draw('preview', preview.tail, preview.head, '#272727', false, 'solid', 'curved', 'none', 'arrow',
+    {draw('preview', preview.tail, '#272727', false, 'solid', 'none', 'arrow',
       arrowGeometry(preview.tail, preview.head,
         initialBend(resolveArrowHead(preview.tail, texts), resolveArrowShaftEnd(preview.tail, preview.head, texts), preview.tail.side, preview.head.side),
-        texts, false, undefined, true), 'preview')}
+        texts, false, undefined, true))}
   </svg>}
   {selectedGeometry && <div className="board-arrow-handles" style={{ width: BOARD_WIDTH, height: BOARD_HEIGHT,
     zIndex: topLayer + 1 }}>
