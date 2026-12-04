@@ -139,6 +139,11 @@ def board_visible(row, admin: bool, owner_id: str | None = None):
     return row["owner_id"] is None or admin or row["owner_id"] == owner_id
 
 
+def board_can_edit(row, admin: bool, profile_id: str, edit_override: bool | None = None):
+    return admin or row["owner_id"] == profile_id or (
+        edit_override if edit_override is not None else row["allow_editing"])
+
+
 def empty_folders():
     return {"folders": [], "boardFolders": {}}
 
@@ -247,6 +252,15 @@ def participant_color(members):
         if member["color"] in counts:
             counts[member["color"]] += 1
     return min(PARTICIPANT_COLORS, key=lambda color: counts[color])
+
+
+def participant_color_for_profile(profile_id: str, participants):
+    others = [participant for participant in participants if participant["profile_id"] != profile_id]
+    current = next((participant["color"] for participant in participants
+                    if participant["profile_id"] == profile_id), None)
+    if current in PARTICIPANT_COLORS and all(participant["color"] != current for participant in others):
+        return current
+    return participant_color(others)
 
 
 def board_summary(row, owner_id=None, favorite=False, last_opened_at=None, admin=False):

@@ -15,9 +15,12 @@ class LegacyImportTests(unittest.IsolatedAsyncioTestCase):
                 yield self
 
             async def fetchrow(self, query, board_id):
-                row = {"content": empty_content(), "revision": 0, "owner_id": None}
+                row = {"content": empty_content(), "revision": 0, "owner_id": None, "allow_editing": True}
                 selected = query.split("FROM", 1)[0]
                 return {key: value for key, value in row.items() if key in selected}
+
+            async def fetchval(self, query, *args):
+                return None
 
             async def execute(self, query, *args):
                 return None

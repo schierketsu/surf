@@ -5,7 +5,7 @@ from fastapi import HTTPException
 
 from app import app
 from core import (BoardPatch, PARTICIPANT_COLORS, apply_patch, check_patch_locks,
-                  empty_content, participant_color, stamp_object_meta)
+                  empty_content, participant_color, participant_color_for_profile, stamp_object_meta)
 from presence import set_selection
 
 
@@ -97,6 +97,14 @@ class PatchTests(unittest.TestCase):
             self.assertNotIn(color, {member["color"] for member in members})
             members.append({"color": color})
         self.assertEqual({member["color"] for member in members}, set(PARTICIPANT_COLORS))
+
+    def test_returning_participant_changes_duplicate_saved_color(self):
+        participants = [{"profile_id": "guest:owner", "color": "#0057FF"},
+                        {"profile_id": "guest:admin", "color": "#0057FF"}]
+        self.assertEqual(participant_color_for_profile("guest:owner", participants), "#00C853")
+        self.assertEqual(participant_color_for_profile("guest:new", participants), "#00C853")
+        participants[0]["color"] = "#00C853"
+        self.assertEqual(participant_color_for_profile("guest:owner", participants), "#00C853")
 
 
 class SelectionTests(unittest.IsolatedAsyncioTestCase):

@@ -11,8 +11,9 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 
 from core import (GUEST_COOKIE, MAX_MESSAGE_BYTES, PRIMARY_ADMIN_ID, PRIMARY_ADMIN_NAME,
                   SESSION_COOKIE, BoardPatch,
-                  actor_label, apply_patch, board_visible, check_patch_locks,
+                  actor_label, apply_patch, board_can_edit, board_visible, check_patch_locks,
                   clean_items, content_of, guest_id, is_admin, participant_color,
+                  participant_color_for_profile,
                   profile_name, stamp_object_meta, validate_patch)
 from runtime import app
 
@@ -33,14 +34,22 @@ async def presence(board_id: str):
     members = list(app.state.rooms.get(board_id, {}).values())
     active_profiles = {member["profileId"] for member in members}
     async with app.state.pool.acquire() as connection:
-        board = await connection.fetchrow("SELECT owner_id FROM boards WHERE id = $1", board_id)
-        previous = await connection.fetch("""SELECT profile_id, name, color, role FROM board_participants
+        board = await connection.fetchrow("SELECT owner_id, allow_editing FROM boards WHERE id = $1", board_id)
+        previous = await connection.fetch("""SELECT profile_id, public_id, edit_override, name, color, role FROM board_participants
           WHERE board_id = $1 ORDER BY last_seen_at DESC""", board_id)
+    if board is None:
+        return
     owner_id = board["owner_id"] if board else None
+    for member in members:
+        member["canEdit"] = board_can_edit(board, member["role"] == "admin", member["profileId"], member["editOverride"])
     participants = [{**{key: member[key] for key in ("id", "name", "color", "role")},
+                     "publicId": member["publicId"], "editOverride": member["editOverride"],
+                     "canEdit": member["canEdit"],
                      "online": True, "owner": member["profileId"] == owner_id} for member in members]
     offline = [{"id": f"offline:{hashlib.sha256(row['profile_id'].encode()).hexdigest()[:16]}",
                 "name": row["name"], "color": row["color"], "role": row["role"],
+                "publicId": str(row["public_id"]), "editOverride": row["edit_override"],
+                "canEdit": board_can_edit(board, row["role"] == "admin", row["profile_id"], row["edit_override"]),
                 "online": False, "owner": row["profile_id"] == owner_id}
                for row in previous if row["profile_id"] not in active_profiles]
     if owner_id and owner_id not in active_profiles and not any(row["profile_id"] == owner_id for row in previous):
@@ -49,9 +58,17 @@ async def presence(board_id: str):
                         else profile_name(owner_id.removeprefix("guest:")),
                         "color": participant_color([*members, *previous]),
                         "role": "admin" if owner_id == PRIMARY_ADMIN_ID else "guest",
-                        "online": False, "owner": True})
+                        "online": False, "owner": True, "canEdit": True})
     participants.extend(sorted(offline, key=lambda member: not member["owner"]))
     await broadcast(board_id, {"type": "presence", "participants": participants})
+    for socket, member in list(app.state.rooms.get(board_id, {}).items()):
+        try:
+            await socket.send_json({"type": "permissions", "allowEditing": board["allow_editing"],
+                                    "canEdit": board_can_edit(board, member["role"] == "admin",
+                                                              member["profileId"], member["editOverride"]),
+                                    "canManage": member["role"] == "admin" or member["profileId"] == owner_id})
+        except (RuntimeError, OSError, WebSocketDisconnect):
+            pass
 
 
 def lock_snapshot(board_id: str):
@@ -79,21 +96,23 @@ async def set_selection(board_id: str, participant_id: str, ids: list[str]):
     return conflict
 
 
-async def persist_patch(board_id: str, patch: BoardPatch, sender_id: str, actor_name: str):
+async def persist_patch(board_id: str, patch: BoardPatch, sender: dict, actor_name: str, admin: bool):
     validate_patch(patch)
     patch.changes = {kind: clean_items(kind, items) for kind, items in patch.changes.items()}
     async with app.state.room_lock:
         async with app.state.pool.acquire() as connection:
             async with connection.transaction():
-                current = await connection.fetchrow("SELECT content, revision FROM boards WHERE id = $1 FOR UPDATE", board_id)
+                current = await connection.fetchrow("SELECT content, revision, owner_id, allow_editing FROM boards WHERE id = $1 FOR UPDATE", board_id)
                 if current is None:
                     raise HTTPException(404, "Board not found")
+                if not board_can_edit(current, admin, sender["profileId"], sender["editOverride"]):
+                    raise HTTPException(403, "У вас нет права редактировать эту доску")
                 previous = content_of(current)
                 now = datetime.now(timezone.utc).isoformat()
                 stamp_object_meta(previous, patch, actor_name, now)
                 removed = {object_id for ids in patch.removed.values() for object_id in ids}
                 locks = app.state.locks.get(board_id, {})
-                check_patch_locks(previous, patch, locks, sender_id)
+                check_patch_locks(previous, patch, locks, sender["id"])
                 content = apply_patch(previous, patch)
                 revision = current["revision"] + 1
                 await connection.execute("""UPDATE boards SET content = $2::jsonb, revision = $3,
@@ -103,7 +122,7 @@ async def persist_patch(board_id: str, patch: BoardPatch, sender_id: str, actor_
                     if app.state.locks.get(board_id, {}).pop(object_id, None):
                         released = True
     await broadcast(board_id, {"type": "patch", "patch": patch.model_dump(exclude_none=True),
-                               "revision": revision, "senderId": sender_id})
+                               "revision": revision, "senderId": sender["id"]})
     if released:
         await broadcast_locks(board_id)
     return {"revision": revision}
@@ -125,13 +144,22 @@ async def board_socket(websocket: WebSocket, board_id: str):
         name = profile_name(browser_id)
         role = "admin" if admin else "guest"
         async with app.state.pool.acquire() as connection:
-            color = await connection.fetchval("""INSERT INTO board_participants
+            stored = await connection.fetch("""SELECT profile_id, color FROM board_participants
+              WHERE board_id = $1""", board_id)
+            color = participant_color_for_profile(profile_id, stored)
+            profile = await connection.fetchrow("""INSERT INTO board_participants
               (board_id, profile_id, name, color, role) VALUES ($1, $2, $3, $4, $5)
               ON CONFLICT (board_id, profile_id) DO UPDATE SET
-                name = EXCLUDED.name, role = EXCLUDED.role, last_seen_at = now()
-              RETURNING color""", board_id, profile_id, name, participant_color(room.values()), role)
+                name = EXCLUDED.name, color = EXCLUDED.color,
+                role = EXCLUDED.role, last_seen_at = now()
+              RETURNING color, public_id, edit_override""", board_id, profile_id, name, color, role)
+        for existing in room.values():
+            if existing["profileId"] == profile_id:
+                existing["color"] = profile["color"]
         participant = {"id": str(uuid4()), "profileId": profile_id, "name": name,
-                       "role": role, "color": color, "token": secrets.token_urlsafe(32)}
+                       "role": role, "color": profile["color"], "publicId": str(profile["public_id"]),
+                       "editOverride": profile["edit_override"], "token": secrets.token_urlsafe(32),
+                       "adminCookie": websocket.cookies.get(SESSION_COOKIE) if admin else None}
         room[websocket] = participant
     try:
         await websocket.send_json({"type": "snapshot", "revision": row["revision"], "content": content_of(row),
@@ -145,9 +173,18 @@ async def board_socket(websocket: WebSocket, board_id: str):
                 return
             try:
                 message = json.loads(raw)
+                if participant["role"] == "admin" and not is_admin(participant.get("adminCookie")):
+                    participant["role"] = "guest"
+                    participant["adminCookie"] = None
+                    async with app.state.pool.acquire() as connection:
+                        await connection.execute("""UPDATE board_participants SET role = 'guest'
+                          WHERE board_id = $1 AND profile_id = $2""", board_id, profile_id)
+                    await presence(board_id)
                 if message.get("type") == "profile":
                     continue
                 if message.get("type") == "cursor":
+                    if not participant["canEdit"]:
+                        continue
                     x, y = message.get("x"), message.get("y")
                     if (x is None and y is None) or (isinstance(x, (int, float)) and isinstance(y, (int, float))
                       and math.isfinite(x) and math.isfinite(y) and 0 <= x <= 7680 and 0 <= y <= 4320):
@@ -155,6 +192,9 @@ async def board_socket(websocket: WebSocket, board_id: str):
                                                    "x": x, "y": y}, exclude=websocket)
                     continue
                 if message.get("type") == "selection":
+                    if not participant["canEdit"]:
+                        await websocket.send_json({"type": "error", "message": "Доска доступна только для просмотра"})
+                        continue
                     ids = message.get("ids")
                     if not isinstance(ids, list) or len(ids) > 100 or any(
                       not isinstance(object_id, str) or not object_id or len(object_id) > 100 for object_id in ids):
@@ -174,8 +214,9 @@ async def board_socket(websocket: WebSocket, board_id: str):
                 await websocket.send_json({"type": "error", "message": "Некорректное изменение доски"})
                 continue
             try:
-                await persist_patch(board_id, patch, participant["id"],
-                                    actor_label(guest_id(websocket.cookies.get(GUEST_COOKIE))))
+                await persist_patch(board_id, patch, participant,
+                                    actor_label(guest_id(websocket.cookies.get(GUEST_COOKIE))),
+                                    is_admin(participant.get("adminCookie")))
             except HTTPException as error:
                 if error.status_code == 404:
                     await websocket.send_json({"type": "deleted"})

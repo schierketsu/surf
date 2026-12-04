@@ -20,6 +20,7 @@ import BoardImage, { type BoardImageItem, type PdfFramePage } from './components
 import { documentAsPdf, type DocumentImportMode } from './documentImport'
 import type { LayerAction } from './components/LayerMenuItems'
 import { ApiError, applyBoardPatch, boardSocket, diffBoard, loadBoard, sendBoardPatch,
+  setBoardEditing, setParticipantEditing,
   updateBoardProfile, type BoardPatch, type Participant, type SavedBoard } from './boardStorage'
 import { renderBoardPreview } from './boardPreview'
 import { boardObjectIds, normalizeLayerOrder } from './boardLayers'
@@ -539,6 +540,11 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
   const [loaded, setLoaded] = useState(false)
   const [loadAccessDenied, setLoadAccessDenied] = useState(false)
   const [participants, setParticipants] = useState<Participant[]>([])
+  const [allowEditing, setAllowEditing] = useState(true)
+  const [canEdit, setCanEdit] = useState(true)
+  const [canManage, setCanManage] = useState(false)
+  const canEditRef = useRef(true)
+  const [permissionSaving, setPermissionSaving] = useState(false)
   const [participantsPanelOpen, setParticipantsPanelOpen] = useState(false)
   const [participantQuery, setParticipantQuery] = useState('')
   const remoteCursorsRef = useRef<RemoteCursorsHandle>(null)
@@ -565,6 +571,13 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
   const lastCursorAtRef = useRef(0)
 
   useEffect(() => {
+    if (canEdit) return
+    navigationModeRef.current = 'hand'
+    persistentNavigationModeRef.current = 'hand'
+    setNavigationMode('hand')
+  }, [canEdit])
+
+  useEffect(() => {
     if (!syncError || !(syncError.includes('Объект') || syncError.includes('объект'))) return
     const timer = window.setTimeout(() => setSyncError((current) => current === syncError ? '' : current), 5000)
     return () => window.clearTimeout(timer)
@@ -581,6 +594,7 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
       setNavigationMode(mode)
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!canEditRef.current) return
       if (event.key !== 'Alt' || event.repeat || event.ctrlKey || event.metaKey || event.shiftKey) return
       const target = event.target
       if (target instanceof HTMLElement && (target.isContentEditable
@@ -630,6 +644,7 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
   }
 
   const requestSelection = (ids: string[]) => {
+    if (!canEditRef.current) return
     const socket = socketRef.current
     if (!sessionTokenRef.current || socket?.readyState !== WebSocket.OPEN) return
     const requestId = ++selectionRequestRef.current
@@ -662,6 +677,7 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
   }
 
   const flushChanges = (preview?: string) => {
+    if (!canEditRef.current) return writeQueueRef.current
     const previous = serverBoardRef.current
     const local = currentBoardRef.current
     if (!previous || !local) return writeQueueRef.current
@@ -698,8 +714,10 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
             setGrantedSelectionIds([])
             setSyncError(error.status === 423 ? 'Объект занят другим участником. Изменение отменено.'
               : error.status === 409 ? 'Изменение отменено: объект уже не был выделен.'
-                : 'Соединение с доской прервано. Изменение отменено.')
-            if (error.status === 403) {
+                : error.message === 'У вас нет права редактировать эту доску'
+                  ? 'У вас нет права редактировать эту доску. Изменение отменено.'
+                  : 'Соединение с доской прервано. Изменение отменено.')
+            if (error.status === 403 && error.message !== 'У вас нет права редактировать эту доску') {
               sessionTokenRef.current = ''
               socketRef.current?.close()
             }
@@ -736,12 +754,16 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
   useEffect(() => {
     disposedRef.current = false
     let cancelled = false
-    loadBoard(boardId).then(({ content, revision }) => {
+    loadBoard(boardId).then(({ content, revision, allowEditing, canEdit, canManage }) => {
       if (cancelled) return
       const board = { ...content, id: boardId, images: content.images ?? [] }
       serverBoardRef.current = board
       revisionRef.current = revision
       displayBoard(board)
+      setAllowEditing(allowEditing)
+      canEditRef.current = canEdit
+      setCanEdit(canEdit)
+      setCanManage(canManage)
       setLoaded(true)
     }).catch((error) => {
       if (cancelled) return
@@ -769,7 +791,8 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
         if (disposed) return
         const message = JSON.parse(event.data) as { type: string; revision?: number; content?: SavedBoard;
           patch?: BoardPatch; participants?: Participant[]; participantId?: string; x?: number | null; y?: number | null;
-          sessionToken?: string; locks?: ObjectLock[]; requestId?: number; ids?: string[]; granted?: boolean }
+          sessionToken?: string; locks?: ObjectLock[]; requestId?: number; ids?: string[]; granted?: boolean;
+          allowEditing?: boolean; canEdit?: boolean; canManage?: boolean }
         if (message.type === 'snapshot' && message.content && message.revision !== undefined) {
           if (message.participantId) selfIdRef.current = message.participantId
           if (message.sessionToken) {
@@ -789,6 +812,43 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
           if (previous) acceptServerBoard(applyBoardPatch(previous, message.patch), message.revision)
         } else if (message.type === 'presence') {
           setParticipants(message.participants ?? [])
+        } else if (message.type === 'permissions') {
+          if (message.allowEditing !== undefined) setAllowEditing(message.allowEditing)
+          if (message.canManage !== undefined) setCanManage(message.canManage)
+          if (message.canEdit !== undefined) {
+            const wasEditable = canEditRef.current
+            canEditRef.current = message.canEdit
+            setCanEdit(message.canEdit)
+            if (!message.canEdit && wasEditable) {
+              writeGenerationRef.current += 1
+              serverBoardRef.current = null
+              desiredSelectionRef.current = []
+              serverGrantedSelectionRef.current.clear()
+              grantedSelectionRef.current.clear()
+              setGrantedSelectionIds([])
+              void loadBoard(boardId).then(({ content, revision }) => {
+                if (disposedRef.current) return
+                const board = { ...content, id: boardId }
+                serverBoardRef.current = board
+                revisionRef.current = revision
+                displayBoard(board)
+              }).catch((error) => console.error('Не удалось обновить доску после смены прав', error))
+              navigationModeRef.current = 'hand'
+              persistentNavigationModeRef.current = 'hand'
+              setNavigationMode('hand')
+              textModeRef.current = false
+              stickerModeRef.current = null
+              tableModeRef.current = null
+              drawingModeRef.current = null
+              setDrawingStyle(null)
+              setDrawingDraft(null)
+              setBoardContextMenu(null)
+              setSelectedId(null); setSelectedStickerId(null); setSelectedTableId(null)
+              setSelectedDrawingId(null); setSelectedImageId(null); setSelectedArrowId(null)
+              setEditingId(null); setEditingStickerId(null); setMultiSelectedIds([])
+              canvasRef.current?.classList.remove('is-text-mode', 'is-sticker-mode', 'is-drawing-mode')
+            }
+          }
         } else if (message.type === 'locks') {
           setObjectLocks(Object.fromEntries((message.locks ?? []).map((lock) => [lock.objectId, lock])))
         } else if (message.type === 'selection-result' && message.requestId === selectionRequestRef.current) {
@@ -2138,6 +2198,7 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
       pasteCountRef.current = 0
     }
     const onPaste = (event: ClipboardEvent) => {
+      if (!canEditRef.current) return
       const readOnlyTableCell = event.target instanceof HTMLTextAreaElement
         && event.target.classList.contains('board-table__cell') && event.target.readOnly
       if (event.defaultPrevented || (editableTarget(event.target) && !readOnlyTableCell)
@@ -2563,10 +2624,22 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
     }
 
     const onWheel = (event: WheelEvent) => {
+      if (event.target instanceof Element && event.target.closest(
+        '.board-participants-panel, .tool-panel-root, .board-context-menu, .board-info-dialog')) return
       event.preventDefault()
       const bounds = board.getBoundingClientRect()
-      const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.height : 1)
-      zoomAt(Math.exp(-pixels * WHEEL_ZOOM_SENSITIVITY), event.clientX - bounds.left, event.clientY - bounds.top)
+      const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.height : 1
+      if (event.ctrlKey || event.metaKey) {
+        zoomAt(Math.exp(-event.deltaY * factor * WHEEL_ZOOM_SENSITIVITY),
+          event.clientX - bounds.left, event.clientY - bounds.top)
+        return
+      }
+      const view = viewRef.current
+      if (!view) return
+      applyView(keepBoardInView({ ...view,
+        x: view.x - event.deltaX * factor,
+        y: view.y - event.deltaY * factor,
+      }, bounds.width, bounds.height))
     }
 
     const onPanKeyDown = (event: KeyboardEvent) => {
@@ -2763,7 +2836,7 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
             if (Math.hypot(point.x - last.x, point.y - last.y) > .01) drawingGesture.points.push(point)
           }
           const drawing = drawingFromDraft(drawingGesture)
-          if (drawing) {
+          if (drawing && canEditRef.current) {
             setDrawings((current) => [...current, drawing])
             placeNewObjectsOnTop([drawing.id])
             setSelectedDrawingId(drawing.id)
@@ -2964,6 +3037,20 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
   const normalizedParticipantQuery = participantQuery.trim().toLocaleLowerCase('ru-RU')
   const filteredParticipants = panelParticipants.filter((participant) => participant.name
     .toLocaleLowerCase('ru-RU').includes(normalizedParticipantQuery))
+  const changeBoardEditing = async () => {
+    setPermissionSaving(true)
+    try { await setBoardEditing(boardId, !allowEditing) }
+    catch (error) { setSyncError(error instanceof Error ? error.message : 'Не удалось изменить права доски') }
+    finally { setPermissionSaving(false) }
+  }
+  const changeParticipantEditing = async (participant: Participant) => {
+    if (!participant.publicId) return
+    const next = !participant.canEdit
+    setPermissionSaving(true)
+    try { await setParticipantEditing(boardId, participant.publicId, next === allowEditing ? null : next) }
+    catch (error) { setSyncError(error instanceof Error ? error.message : 'Не удалось изменить права участника') }
+    finally { setPermissionSaving(false) }
+  }
 
   if (!loaded) return <main className="board board--loading" role={loadAccessDenied || syncError ? undefined : 'status'}>
     {loadAccessDenied
@@ -2980,7 +3067,7 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
   </main>
 
   return (
-    <main ref={boardRef} className={`board${navigationMode === 'hand' ? ' board--hand' : ' board--cursor'}${drawingStyle ? ' board--drawing' : ''}`} aria-label={`Поле доски ${BOARD_WIDTH} на ${BOARD_HEIGHT} пикселей`}
+    <main ref={boardRef} className={`board${navigationMode === 'hand' ? ' board--hand' : ' board--cursor'}${drawingStyle ? ' board--drawing' : ''}${canEdit ? '' : ' board--readonly'}`} aria-label={`Поле доски ${BOARD_WIDTH} на ${BOARD_HEIGHT} пикселей`}
       onPointerDownCapture={(event) => {
         const objectId = (event.target as Element).closest?.('[data-board-object-id]')?.getAttribute('data-board-object-id')
         if (objectId && lockedByOther(objectId)) { event.preventDefault(); event.stopPropagation() }
@@ -2989,7 +3076,7 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
         const socket = socketRef.current
         const view = viewRef.current
         const board = boardRef.current
-        if (!socket || socket.readyState !== WebSocket.OPEN || !view || !board) return
+        if (!canEditRef.current || !socket || socket.readyState !== WebSocket.OPEN || !view || !board) return
         if (performance.now() - lastCursorAtRef.current < CURSOR_SEND_INTERVAL_MS) return
         lastCursorAtRef.current = performance.now()
         const bounds = board.getBoundingClientRect()
@@ -2998,9 +3085,10 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
         if (x >= 0 && x <= BOARD_WIDTH && y >= 0 && y <= BOARD_HEIGHT)
           socket.send(JSON.stringify({ type: 'cursor', x, y }))
       }}
-      onPointerLeave={() => { if (socketRef.current?.readyState === WebSocket.OPEN)
+      onPointerLeave={() => { if (canEditRef.current && socketRef.current?.readyState === WebSocket.OPEN)
         socketRef.current.send(JSON.stringify({ type: 'cursor', x: null, y: null })) }}
       onContextMenu={(event) => {
+        if (!canEditRef.current) return
         const target = event.target
         if (!(target instanceof Element)) return
         let object = target.closest<HTMLElement>('[data-board-object-kind][data-board-object-id]')
@@ -3039,11 +3127,13 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
         setBoardContextMenu({ x: event.clientX, y: event.clientY })
       }}
       onDragOver={(event) => {
+        if (!canEditRef.current) return
         if (!Array.from(event.dataTransfer.types).includes(STICKER_DRAG_TYPE)) return
         event.preventDefault()
         event.dataTransfer.dropEffect = 'copy'
       }}
       onDrop={(event) => {
+        if (!canEditRef.current) return
         const value = event.dataTransfer.getData(STICKER_DRAG_TYPE)
         if (!value) return
         event.preventDefault()
@@ -3288,7 +3378,7 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
           </dl>
         </section>
       </div>}
-      <ToolPanel resetToCursorToken={resetToCursorToken} boardScale={viewState?.scale ?? 1}
+      {canEdit && <ToolPanel resetToCursorToken={resetToCursorToken} boardScale={viewState?.scale ?? 1}
         displayNavigationMode={navigationMode} temporaryNavigationMode={altHeld}
         onDocumentFile={addDocumentFile} onNavigationModeChange={(mode) => {
         persistentNavigationModeRef.current = mode
@@ -3378,7 +3468,7 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
           setEditingId(null)
           setEditingStickerId(null)
         }
-      }} />
+      }} />}
       <ZoomControls
         onZoomOut={() => zoomRef.current(0.8)}
         onZoomIn={() => zoomRef.current(1.25)}
@@ -3406,7 +3496,14 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
         aria-label="Участники доски" onPointerMove={(event) => event.stopPropagation()}
         onContextMenu={(event) => event.stopPropagation()}>
         <div className="board-participants-panel__header">
-          <h2>Участники</h2>
+          {canManage && <div className="board-participants-panel__editing-row">
+            <span id="board-editing-label">Разрешить редактирование</span>
+            <button type="button" className="home-screen__publicity-switch" role="switch"
+              aria-labelledby="board-editing-label" aria-checked={allowEditing} data-checked={allowEditing}
+              disabled={permissionSaving} onClick={() => { void changeBoardEditing() }}>
+              <span className="home-screen__publicity-thumb" />
+            </button>
+          </div>}
           <button type="button" className="board-participants-panel__close" aria-label="Закрыть список участников"
             onClick={() => setParticipantsPanelOpen(false)}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
@@ -3427,9 +3524,16 @@ export default function BoardCanvas({ boardId, saveRef, onAccessDenied }: {
             <span className="board-participants-panel__details">
               <span className="board-participants-panel__name">{participant.name}</span>
               <span className="board-participants-panel__role">{participant.owner ? 'Владелец'
-                : participant.role === 'admin' ? 'Администратор' : 'Гость'}</span>
+                : participant.role === 'admin' ? 'Администратор' : participant.canEdit ? 'Редактор' : 'Зритель'}</span>
             </span>
             {participant.id === selfIdRef.current && <span className="board-participants-panel__self">Вы</span>}
+            {canManage && !participant.owner && participant.role !== 'admin' && participant.publicId &&
+              <button type="button" className="board-participants-panel__person-switch home-screen__publicity-switch"
+                role="switch" aria-label={`Разрешить редактирование: ${participant.name}`}
+                aria-checked={participant.canEdit} data-checked={participant.canEdit}
+                disabled={permissionSaving} onClick={() => { void changeParticipantEditing(participant) }}>
+                <span className="home-screen__publicity-thumb" />
+              </button>}
           </li>)}
         </ul>
         {normalizedParticipantQuery && filteredParticipants.length === 0 &&

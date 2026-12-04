@@ -7,6 +7,7 @@ import time
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from core import ADMIN_PASSWORD, COOKIE_SECURE, SESSION_COOKIE, SESSION_LIFETIME, SESSION_SECRET, AdminLogin, is_admin, profile_name
+from runtime import app
 
 router = APIRouter()
 
@@ -31,4 +32,12 @@ async def auth_login(request: Request, response: Response, body: AdminLogin | No
 @router.post("/api/auth/logout")
 async def auth_logout(request: Request, response: Response):
     response.delete_cookie(SESSION_COOKIE, samesite="strict", secure=COOKIE_SECURE)
+    profile_id = f"guest:{request.state.guest_id}"
+    for room in list((getattr(app.state, "rooms", None) or {}).values()):
+        for socket, member in list(room.items()):
+            if member["profileId"] == profile_id and member["role"] == "admin":
+                try:
+                    await socket.close(code=1008)
+                except (RuntimeError, OSError):
+                    pass
     return {"authenticated": False, "name": profile_name(request.state.guest_id), "role": "guest"}

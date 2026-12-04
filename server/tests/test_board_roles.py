@@ -5,10 +5,20 @@ from unittest.mock import patch
 import httpx
 
 from app import app
-from core import board_summary, board_visible, profile_name
+from core import board_can_edit, board_summary, board_visible, profile_name
 
 
 class BoardRoleTests(unittest.IsolatedAsyncioTestCase):
+    def test_board_editing_uses_default_exception_and_privileged_roles(self):
+        board = {"owner_id": "guest:owner", "allow_editing": False}
+        self.assertFalse(board_can_edit(board, False, "guest:viewer"))
+        self.assertTrue(board_can_edit(board, False, "guest:viewer", True))
+        self.assertTrue(board_can_edit(board, False, "guest:owner"))
+        self.assertTrue(board_can_edit(board, True, "guest:admin"))
+        board["allow_editing"] = True
+        self.assertTrue(board_can_edit(board, False, "guest:viewer"))
+        self.assertFalse(board_can_edit(board, False, "guest:viewer", False))
+
     async def test_browser_identity_stays_the_same_when_role_changes(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             guest = (await client.get("/api/auth/me")).json()

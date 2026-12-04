@@ -132,6 +132,10 @@ h6 {
 .board--drawing .board-arrow-handles * {
   pointer-events: none !important;
 }
+.board--readonly .board-objects *,
+.board--readonly .board-arrows *,
+.board--readonly .board-arrow-handles *,
+.board--readonly .board-drawing-capture { pointer-events: none !important; }
 
 .board-objects {
   position: absolute;
@@ -250,10 +254,12 @@ h6 {
   width: min(480px, 100vw); height: 100dvh; overflow-y: auto;
   padding: 20px 16px 24px; background: #fff; box-shadow: -4px 0 20px rgb(39 39 39 / 10%);
   color: var(--text); }
-.board-participants-panel__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.board-participants-panel__header h2 { margin: 0; font-size: 18px; line-height: 28px; }
+.board-participants-panel__header { display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; min-height: 28px; }
+.board-participants-panel__editing-row { display: flex; align-items: center; gap: 12px; min-width: 0;
+  font-size: 15px; }
 .board-participants-panel__close { display: grid; place-items: center; flex: none;
-  width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px;
+  width: 28px; height: 28px; margin-left: auto; padding: 0; border: 0; border-radius: 6px;
   background: #fafafa; color: var(--text); cursor: pointer; }
 .board-participants-panel__close:hover { background: #e9e9e9; }
 .board-participants-panel__close:focus-visible { outline: 2px solid #0057ff; outline-offset: 2px; }
@@ -275,6 +281,8 @@ h6 {
 .board-participants-panel__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-participants-panel__role { margin-top: 3px; color: #8a8a8a; font-size: 12px; }
 .board-participants-panel__self { margin-left: auto; color: #8a8a8a; font-size: 12px; }
+.board-participants-panel__person-switch { flex: none; margin-left: auto; }
+.board-participants-panel__self + .board-participants-panel__person-switch { margin-left: 0; }
 .board-participants-panel__empty { margin: 16px 12px; color: #8a8a8a; font-size: 14px; }
 .board-sync-error { position: fixed; top: 20px; left: 50%; z-index: 1000;
   transform: translateX(-50%); width: max-content; max-width: min(360px, calc(100vw - 32px));

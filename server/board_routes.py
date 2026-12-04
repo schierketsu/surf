@@ -2,19 +2,90 @@
 
 import json
 from uuid import uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Request
+from pydantic import BaseModel
 
 from core import (KINDS, PRIMARY_ADMIN_ID, BoardCreate, BoardFavorite, BoardPatch,
                   BoardRename, LegacyImport, SESSION_COOKIE, actor_label,
-                  board_summary, board_visible, clean_items, content_of,
+                  board_can_edit, board_summary, board_visible, clean_items, content_of,
                   empty_content, folder_state, is_admin, profile_name,
                   viewer_id)
 from folder_routes import broadcast_folders, change_folders
-from presence import broadcast, persist_patch, presence
+from presence import broadcast, broadcast_locks, persist_patch, presence
 from runtime import app
 
 router = APIRouter()
+
+
+class EditingSettings(BaseModel):
+    allowEditing: bool
+
+
+class ParticipantEditing(BaseModel):
+    editOverride: bool | None
+
+
+@router.put("/api/boards/{board_id}/editing")
+async def set_board_editing(board_id: str, body: EditingSettings, request: Request):
+    owner = viewer_id(request)
+    admin = is_admin(request.cookies.get(SESSION_COOKIE))
+    revoked = []
+    async with app.state.room_lock:
+        async with app.state.pool.acquire() as connection:
+            row = await connection.fetchrow("SELECT owner_id FROM boards WHERE id = $1", board_id)
+            if row is None or not (admin or row["owner_id"] == owner):
+                raise HTTPException(403, "Only administrators and the owner can change editing permissions")
+            await connection.execute("UPDATE boards SET allow_editing = $2 WHERE id = $1", board_id, body.allowEditing)
+        if not body.allowEditing:
+            for member in app.state.rooms.get(board_id, {}).values():
+                if member["role"] != "admin" and member["profileId"] != row["owner_id"] and member["editOverride"] is not True:
+                    member["canEdit"] = False
+                    revoked.append(member["id"])
+                    for object_id, holder in list(app.state.locks.get(board_id, {}).items()):
+                        if holder == member["id"]:
+                            del app.state.locks[board_id][object_id]
+    await presence(board_id)
+    for participant_id in revoked:
+        await broadcast(board_id, {"type": "cursor", "participantId": participant_id, "x": None, "y": None})
+    await broadcast_locks(board_id)
+    return {"allowEditing": body.allowEditing}
+
+
+@router.put("/api/boards/{board_id}/participants/{public_id}/editing")
+async def set_participant_editing(board_id: str, public_id: UUID, body: ParticipantEditing, request: Request):
+    owner = viewer_id(request)
+    admin = is_admin(request.cookies.get(SESSION_COOKIE))
+    revoked = []
+    async with app.state.room_lock:
+        async with app.state.pool.acquire() as connection:
+            board = await connection.fetchrow("SELECT owner_id, allow_editing FROM boards WHERE id = $1", board_id)
+            if board is None or not (admin or board["owner_id"] == owner):
+                raise HTTPException(403, "Only administrators and the owner can change editing permissions")
+            target = await connection.fetchrow("""SELECT profile_id FROM board_participants
+              WHERE board_id = $1 AND public_id = $2""", board_id, public_id)
+            if target is None:
+                raise HTTPException(404, "Participant not found")
+            if target["profile_id"] == board["owner_id"]:
+                raise HTTPException(403, "The owner always has editing access")
+            await connection.execute("""UPDATE board_participants SET edit_override = $3
+              WHERE board_id = $1 AND public_id = $2""", board_id, public_id, body.editOverride)
+        for member in app.state.rooms.get(board_id, {}).values():
+            if member["profileId"] != target["profile_id"]:
+                continue
+            member["editOverride"] = body.editOverride
+            member["canEdit"] = board_can_edit(board, member["role"] == "admin", member["profileId"], body.editOverride)
+            if not member["canEdit"]:
+                revoked.append(member["id"])
+                for object_id, holder in list(app.state.locks.get(board_id, {}).items()):
+                    if holder == member["id"]:
+                        del app.state.locks[board_id][object_id]
+    await presence(board_id)
+    for participant_id in revoked:
+        await broadcast(board_id, {"type": "cursor", "participantId": participant_id, "x": None, "y": None})
+    await broadcast_locks(board_id)
+    return {"editOverride": body.editOverride}
 
 @router.get("/api/boards")
 async def list_boards(request: Request):
@@ -81,7 +152,12 @@ async def get_board(board_id: str, request: Request):
         await connection.execute("""INSERT INTO board_user_state (owner_id, board_id, last_opened_at)
           VALUES ($1, $2, now()) ON CONFLICT (owner_id, board_id)
           DO UPDATE SET last_opened_at = EXCLUDED.last_opened_at""", owner, board_id)
-    return {**board_summary(row, owner, admin=admin), "revision": row["revision"], "content": content_of(row)}
+    async with app.state.pool.acquire() as connection:
+        edit_override = await connection.fetchval("""SELECT edit_override FROM board_participants
+          WHERE board_id = $1 AND profile_id = $2""", board_id, owner)
+    return {**board_summary(row, owner, admin=admin), "revision": row["revision"], "content": content_of(row),
+            "allowEditing": row["allow_editing"], "canEdit": board_can_edit(row, admin, owner, edit_override),
+            "canManage": admin or row["owner_id"] == owner}
 
 
 @router.put("/api/boards/{board_id}/favorite")
@@ -126,9 +202,13 @@ async def import_legacy(board_id: str, body: LegacyImport, request: Request):
         content[kind] = clean_items(kind, content[kind])
     async with app.state.pool.acquire() as connection:
         async with connection.transaction():
-            row = await connection.fetchrow("SELECT content, revision, owner_id FROM boards WHERE id = $1 FOR UPDATE", board_id)
+            row = await connection.fetchrow("SELECT content, revision, owner_id, allow_editing FROM boards WHERE id = $1 FOR UPDATE", board_id)
             if row is None or not board_visible(row, is_admin(request.cookies.get(SESSION_COOKIE)), viewer_id(request)):
                 raise HTTPException(404, "Board not found")
+            edit_override = await connection.fetchval("""SELECT edit_override FROM board_participants
+              WHERE board_id = $1 AND profile_id = $2""", board_id, viewer_id(request))
+            if not board_can_edit(row, is_admin(request.cookies.get(SESSION_COOKIE)), viewer_id(request), edit_override):
+                raise HTTPException(403, "У вас нет права редактировать эту доску")
             existing = content_of(row)
             if row["revision"] or any(existing.get(kind) for kind in KINDS):
                 return {"imported": False}
@@ -173,11 +253,14 @@ async def patch_board(board_id: str, patch: BoardPatch,
                    if member["token"] == session_token), None)
     if member is None:
         raise HTTPException(403, "Connect to the board before editing")
+    if member["profileId"] != viewer_id(request):
+        raise HTTPException(403, "Board session belongs to another user")
     async with app.state.pool.acquire() as connection:
         row = await connection.fetchrow("SELECT owner_id FROM boards WHERE id = $1", board_id)
     if row is None or not board_visible(row, is_admin(request.cookies.get(SESSION_COOKIE)), viewer_id(request)):
         raise HTTPException(404, "Board not found")
-    return await persist_patch(board_id, patch, member["id"], actor_label(request.state.guest_id))
+    return await persist_patch(board_id, patch, member, actor_label(request.state.guest_id),
+                               is_admin(request.cookies.get(SESSION_COOKIE)))
 
 
 @router.post("/api/boards/{board_id}/profile")
@@ -193,12 +276,15 @@ async def refresh_board_profile(board_id: str, request: Request,
         member = next((item for item in members if item["token"] == session_token), None)
         if member is None:
             raise HTTPException(403, "Connect to the board before updating profile")
+        if member["profileId"] != viewer_id(request):
+            raise HTTPException(403, "Board session belongs to another user")
         role = "admin" if admin else "guest"
         name = profile_name(request.state.guest_id)
         for item in app.state.rooms.get(board_id, {}).values():
             if item["profileId"] == member["profileId"]:
                 item["role"] = role
                 item["name"] = name
+                item["adminCookie"] = request.cookies.get(SESSION_COOKIE) if admin else None
     async with app.state.pool.acquire() as connection:
         await connection.execute("""UPDATE board_participants SET name = $3, role = $4
           WHERE board_id = $1 AND profile_id = $2""", board_id, member["profileId"], name, role)

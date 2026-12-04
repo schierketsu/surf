@@ -23,8 +23,10 @@ async def lifespan(app: FastAPI):
         await connection.execute("""CREATE TABLE IF NOT EXISTS boards (
           id text PRIMARY KEY, name text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
           updated_at timestamptz NOT NULL DEFAULT now(), revision bigint NOT NULL DEFAULT 0,
-          content jsonb NOT NULL, owner_id text)""")
+          content jsonb NOT NULL, owner_id text,
+          allow_editing boolean NOT NULL DEFAULT true)""")
         await connection.execute("ALTER TABLE boards ADD COLUMN IF NOT EXISTS owner_id text")
+        await connection.execute("ALTER TABLE boards ADD COLUMN IF NOT EXISTS allow_editing boolean NOT NULL DEFAULT true")
         await connection.execute("""CREATE TABLE IF NOT EXISTS app_users (
           id text PRIMARY KEY, identity_provider text NOT NULL, external_subject text UNIQUE,
           display_name text NOT NULL, role text NOT NULL CHECK (role IN ('guest', 'admin', 'primary_admin')),
@@ -43,7 +45,12 @@ async def lifespan(app: FastAPI):
           profile_id text NOT NULL, name text NOT NULL, color text NOT NULL,
           role text NOT NULL CHECK (role IN ('guest', 'admin')),
           last_seen_at timestamptz NOT NULL DEFAULT now(),
+          public_id uuid NOT NULL DEFAULT gen_random_uuid(),
+          edit_override boolean,
           PRIMARY KEY (board_id, profile_id))""")
+        await connection.execute("ALTER TABLE board_participants ADD COLUMN IF NOT EXISTS public_id uuid NOT NULL DEFAULT gen_random_uuid()")
+        await connection.execute("ALTER TABLE board_participants ADD COLUMN IF NOT EXISTS edit_override boolean")
+        await connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS board_participants_public_id_idx ON board_participants (board_id, public_id)")
         await connection.execute("CREATE TABLE IF NOT EXISTS app_meta (key text PRIMARY KEY)")
         await connection.execute("""CREATE TABLE IF NOT EXISTS public_folder_state (
           id integer PRIMARY KEY CHECK (id = 1), content jsonb NOT NULL)""")

@@ -13,7 +13,8 @@ export type SavedBoard = {
 export type ObjectMeta = { createdBy: string; createdAt: string; updatedBy: string; updatedAt: string }
 export type BoardSummary = { id: string; name: string; createdAt: string; updatedAt: string; preview: string;
   scope: 'mine' | 'public'; ownerName: string | null; owned: boolean; favorite: boolean; lastOpenedAt: string | null }
-export type Participant = { id: string; name: string; color: string; role: 'guest' | 'admin'; online: boolean; owner: boolean }
+export type Participant = { id: string; publicId?: string; name: string; color: string; role: 'guest' | 'admin';
+  online: boolean; owner: boolean; canEdit: boolean; editOverride?: boolean | null }
 export type ObjectKind = 'texts' | 'stickers' | 'tables' | 'drawings' | 'images' | 'arrows'
 export const OBJECT_KINDS: ObjectKind[] = ['texts', 'stickers', 'tables', 'drawings', 'images', 'arrows']
 export type BoardPatch = {
@@ -50,7 +51,16 @@ export const setBoardFavorite = (id: string, favorite: boolean) =>
   })
 export const removeBoardFromRecent = (id: string) =>
   request<void>(`/api/boards/${encodeURIComponent(id)}/recent`, { method: 'DELETE' })
-export const loadBoard = (id: string) => request<{ content: SavedBoard; revision: number }>(`/api/boards/${encodeURIComponent(id)}`)
+export const loadBoard = (id: string) => request<{ content: SavedBoard; revision: number;
+  allowEditing: boolean; canEdit: boolean; canManage: boolean }>(`/api/boards/${encodeURIComponent(id)}`)
+export const setBoardEditing = (id: string, allowEditing: boolean) =>
+  request<{ allowEditing: boolean }>(`/api/boards/${encodeURIComponent(id)}/editing`, {
+    method: 'PUT', body: JSON.stringify({ allowEditing }),
+  })
+export const setParticipantEditing = (id: string, publicId: string, editOverride: boolean | null) =>
+  request<{ editOverride: boolean | null }>(`/api/boards/${encodeURIComponent(id)}/participants/${encodeURIComponent(publicId)}/editing`, {
+    method: 'PUT', body: JSON.stringify({ editOverride }),
+  })
 export async function migrateLegacyBoards() {
   const open = indexedDB.open('doska-boards', 1)
   const database = await new Promise<IDBDatabase | null>((resolve) => {
